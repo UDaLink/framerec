@@ -3,9 +3,21 @@ import FrameRecCore
 import FrameRecCapture
 import FrameRecSystem
 
+/// What the menu needs to know about the camera, without owning any of it.
+struct CameraMenuContext {
+    var isAvailable: Bool = false
+    var isSupported: Bool = true
+    var isOn: Bool = false
+    var layout: CameraLayoutMode = .circle
+    var settings: CameraSettings = .default
+}
+
 /// The menu bar item is the app's front door, so it is hand-written AppKit.
 /// Rebuilding the menu on every open keeps "which windows exist right now"
 /// honest without polling ScreenCaptureKit on a timer.
+///
+/// There are deliberately no key equivalents anywhere in this menu: FrameRec
+/// does not respond to application shortcuts.
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     private let environment = AppEnvironment.shared
@@ -15,8 +27,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var displays: [DisplayDescriptor] = []
     private var windows: [WindowDescriptor] = []
     private var isEnumerating = false
+    private var camera = CameraMenuContext()
 
+    /// Called before the menu is rebuilt, so the owner can refresh state that
+    /// changes lazily (camera discovery is the reason this exists).
+    var onMenuWillOpen: (() -> Void)?
     var onRecord: ((CaptureSource) -> Void)?
+    var onRecordCamera: ((CameraLayoutMode) -> Void)?
+    var onToggleCamera: (() -> Void)?
+    var onCameraLayoutChange: ((CameraLayoutChange) -> Void)?
     var onPause: (() -> Void)?
     var onResume: (() -> Void)?
     var onStop: (() -> Void)?
@@ -61,6 +80,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    func updateCamera(_ context: CameraMenuContext) {
+        camera = context
+    }
+
     private func refreshIdleTitle() {
         statusItem.button?.title = ""
         statusItem.button?.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: "FrameRec")
@@ -90,6 +113,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     // MARK: - Menu
 
     func menuWillOpen(_ menu: NSMenu) {
+        onMenuWillOpen?()
         rebuild()
         enumerateSources()
     }
@@ -105,23 +129,29 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         if state.isActive {
             if state == .recording {
-                menu.addItem(item(L("Pause Recording"), #selector(pause), key: "p"))
+                menu.addItem(item(L("Pause Recording"), #selector(pause)))
             } else if state == .paused {
-                menu.addItem(item(L("Resume Recording"), #selector(resume), key: "p"))
+                menu.addItem(item(L("Resume Recording"), #selector(resume)))
             }
-            menu.addItem(item(L("Stop Recording"), #selector(stop), key: "s"))
-            menu.addItem(item(L("Cancel Recording"), #selector(cancel), key: ""))
+            menu.addItem(item(L("Stop Recording"), #selector(stop)))
+            menu.addItem(item(L("Cancel Recording"), #selector(cancel)))
+            menu.addItem(.separator())
+            menu.addItem(cameraToggleItem(for: state))
+            menu.addItem(cameraLayoutMenu())
         } else {
+            menu.addItem(recordCameraMenu())
+            menu.addItem(cameraLayoutMenu())
+            menu.addItem(.separator())
             menu.addItem(recordMenu())
-            menu.addItem(item(L("Record Region…"), #selector(recordRegion), key: "r"))
+            menu.addItem(item(L("Record Region…"), #selector(recordRegion)))
         }
 
         menu.addItem(.separator())
-        menu.addItem(item(L("Recordings Folder"), #selector(openFolder), key: ""))
-        menu.addItem(item(L("History…"), #selector(showHistory), key: "y"))
-        menu.addItem(item(L("Settings…"), #selector(showSettings), key: ","))
+        menu.addItem(item(L("Recordings Folder"), #selector(openFolder)))
+        menu.addItem(item(L("History…"), #selector(showHistory)))
+        menu.addItem(item(L("Settings…"), #selector(showSettings)))
         menu.addItem(.separator())
-        menu.addItem(item(L("Quit FrameRec"), #selector(quit), key: "q"))
+        menu.addItem(item(L("Quit FrameRec"), #selector(quit)))
     }
 
     private func headerTitle(for state: RecordingState) -> String {
@@ -144,6 +174,127 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             return L("Failed:") + " " + error.shortDescription
         }
     }
+
+    // MARK: - Camera menu
+
+    private func recordCameraMenu() -> NSMenuItem {
+        let root = NSMenuItem(title: L("Record Camera"), action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: L("Record Camera"))
+
+        for mode in [CameraLayoutMode.fullScreen, .circle, .rectangle] {
+            let entry = item(cameraTitle(for: mode), #selector(recordCamera(_:)))
+            entry.representedObject = mode.rawValue
+            submenu.addItem(entry)
+        }
+        if !camera.isAvailable {
+            submenu.addItem(.separator())
+            let note = NSMenuItem(title: L("No camera detected — clicking will ask for permission"), action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            submenu.addItem(note)
+        }
+        root.submenu = submenu
+        return root
+    }
+
+    private func cameraToggleItem(for state: RecordingState) -> NSMenuItem {
+        let title: String
+        if !camera.isSupported {
+            title = L("Open Camera")
+        } else {
+            title = camera.isOn ? L("Close Camera") : L("Open Camera")
+        }
+        let entry = item(title, #selector(toggleCamera))
+        let canToggle: Bool
+        switch state {
+        case .preparing, .countingDown, .recording, .paused: canToggle = true
+        default: canToggle = false
+        }
+        entry.isEnabled = canToggle && camera.isSupported
+        if !camera.isSupported {
+            entry.toolTip = L("Window recordings cannot include the camera overlay.")
+        } else if !camera.isAvailable {
+            entry.toolTip = L("No camera detected.")
+        }
+        return entry
+    }
+
+    private func cameraLayoutMenu() -> NSMenuItem {
+        let root = NSMenuItem(title: L("Camera Layout"), action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: L("Camera Layout"))
+
+        let layoutHeader = NSMenuItem(title: L("Layout"), action: nil, keyEquivalent: "")
+        layoutHeader.isEnabled = false
+        submenu.addItem(layoutHeader)
+        for mode in CameraLayoutMode.allCases {
+            let entry = item(cameraTitle(for: mode), #selector(selectCameraLayout(_:)))
+            entry.representedObject = mode.rawValue
+            entry.state = camera.layout == mode ? .on : .off
+            submenu.addItem(entry)
+        }
+
+        submenu.addItem(.separator())
+        let sizeHeader = NSMenuItem(title: L("Size"), action: nil, keyEquivalent: "")
+        sizeHeader.isEnabled = false
+        submenu.addItem(sizeHeader)
+
+        let sizeEnabled = camera.layout != .fullScreen
+        for preset in [CameraSizePreset.small, .medium, .large] {
+            let entry = item(sizeTitle(for: preset), #selector(selectCameraSize(_:)))
+            entry.representedObject = preset.rawValue
+            entry.isEnabled = sizeEnabled
+            entry.state = camera.settings.matches(preset, layout: camera.layout) ? .on : .off
+            submenu.addItem(entry)
+        }
+        let custom = item(customSizeTitle(), #selector(selectCameraSize(_:)))
+        custom.representedObject = CameraSizePreset.custom.rawValue
+        custom.isEnabled = sizeEnabled
+        if sizeEnabled, let ratio = camera.settings.sizeRatio(for: camera.layout) {
+            let matchesPreset = [CameraSizePreset.small, .medium, .large]
+                .contains { camera.settings.matches($0, layout: camera.layout) }
+            custom.state = matchesPreset ? .off : .on
+            custom.toolTip = String(format: L("Current: %d%%"), Int((ratio * 100).rounded()))
+        }
+        submenu.addItem(custom)
+
+        submenu.addItem(.separator())
+        let aspectHeader = NSMenuItem(title: L("Rectangle Aspect"), action: nil, keyEquivalent: "")
+        aspectHeader.isEnabled = false
+        submenu.addItem(aspectHeader)
+        for aspect in CameraAspectRatio.allCases {
+            let entry = item(L(aspect.displayName), #selector(selectCameraAspect(_:)))
+            entry.representedObject = aspect.rawValue
+            entry.state = camera.settings.rectangleAspect == aspect ? .on : .off
+            entry.isEnabled = camera.layout == .rectangle
+            submenu.addItem(entry)
+        }
+
+        root.submenu = submenu
+        return root
+    }
+
+    private func cameraTitle(for mode: CameraLayoutMode) -> String {
+        switch mode {
+        case .fullScreen: return L("Full Screen Camera")
+        case .circle: return L("Corner Circle")
+        case .rectangle: return L("Rectangle Window")
+        }
+    }
+
+    private func sizeTitle(for preset: CameraSizePreset) -> String {
+        switch preset {
+        case .small: return L("Small")
+        case .medium: return L("Medium")
+        case .large: return L("Large")
+        case .custom: return L("Custom…")
+        }
+    }
+
+    private func customSizeTitle() -> String {
+        guard let ratio = camera.settings.sizeRatio(for: camera.layout) else { return L("Custom…") }
+        return String(format: L("Custom… (%d%%)"), Int((ratio * 100).rounded()))
+    }
+
+    // MARK: - Record menu
 
     private func recordMenu() -> NSMenuItem {
         let root = NSMenuItem(title: L("Record"), action: nil, keyEquivalent: "")
@@ -187,8 +338,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return root
     }
 
-    private func item(_ title: String, _ action: Selector, key: String) -> NSMenuItem {
-        let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+    /// Every menu item in FrameRec is text-only. The `keyEquivalent` parameter
+    /// is intentionally absent so a shortcut cannot creep back in.
+    private func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
         entry.target = self
         return entry
     }
@@ -227,6 +380,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func showHistory() { onHistory?() }
     @objc private func showSettings() { onSettings?() }
     @objc private func quit() { onQuit?() }
+    @objc private func toggleCamera() { onToggleCamera?() }
 
     @objc private func recordDisplay(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? NSNumber else { return }
@@ -236,5 +390,54 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func recordWindow(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? NSNumber else { return }
         onRecord?(.window(WindowIdentifier(rawValue: raw.uint32Value)))
+    }
+
+    @objc private func recordCamera(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = CameraLayoutMode(rawValue: raw) else { return }
+        onRecordCamera?(mode)
+    }
+
+    @objc private func selectCameraLayout(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = CameraLayoutMode(rawValue: raw) else { return }
+        onCameraLayoutChange?(.layout(mode))
+    }
+
+    @objc private func selectCameraSize(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let preset = CameraSizePreset(rawValue: raw) else { return }
+        if preset == .custom {
+            promptCustomSize()
+        } else {
+            onCameraLayoutChange?(.size(preset))
+        }
+    }
+
+    @objc private func selectCameraAspect(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let aspect = CameraAspectRatio(rawValue: raw) else { return }
+        onCameraLayoutChange?(.aspect(aspect))
+    }
+
+    private func promptCustomSize() {
+        guard camera.layout != .fullScreen else { return }
+        let isCircle = camera.layout == .circle
+        let alert = NSAlert()
+        alert.messageText = isCircle ? L("Circle size") : L("Rectangle width")
+        alert.informativeText = isCircle
+            ? L("Enter a percentage of the screen height.")
+            : L("Enter a percentage of the screen width.")
+        alert.addButton(withTitle: L("Apply"))
+        alert.addButton(withTitle: L("Cancel"))
+        let current = camera.settings.sizeRatio(for: camera.layout) ?? 0.18
+        let field = NSTextField(string: "\(Int((current * 100).rounded()))")
+        field.frame = NSRect(x: 0, y: 0, width: 120, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let value = (Double(field.stringValue) ?? (current * 100)) / 100
+        let clamped = min(0.60, max(0.06, value))
+        onCameraLayoutChange?(.customSize(clamped))
     }
 }

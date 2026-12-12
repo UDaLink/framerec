@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "FrameRecAudio", targets: ["FrameRecAudio"]),
         .library(name: "FrameRecEncoder", targets: ["FrameRecEncoder"]),
         .library(name: "FrameRecRender", targets: ["FrameRecRender"]),
+        .library(name: "FrameRecCamera", targets: ["FrameRecCamera"]),
         .library(name: "FrameRecSystem", targets: ["FrameRecSystem"])
     ],
     dependencies: [
@@ -38,6 +39,11 @@ let package = Package(
                 .product(name: "FrameRecCore", package: "FrameRecCore"),
                 "FrameRecEncoder"
             ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "FrameRecCamera",
+            dependencies: [.product(name: "FrameRecCore", package: "FrameRecCore")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(

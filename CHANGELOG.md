@@ -4,7 +4,60 @@ All notable changes to FrameRec are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] — 2026-12-12
+
+The camera becomes part of the screen instead of a post-production layer.
+
+### Added
+
+- **Record Camera** menu with three live layouts: full screen, corner circle, and
+  rectangle. The camera is a real always-on-top window, captured by ScreenCaptureKit
+  in place — one encode, no sidecar track, no post composite
+- Menu bar **Camera Layout** controls for shape, size (small / medium / large or a
+  custom percentage), and rectangle aspect (16:9, 4:3, 1:1, 9:16, 3:4, free). All
+  changes apply live, including mid-take
+- A draggable, resizable camera window. The circle stays 1:1, the rectangle follows
+  its selected aspect (or free resize), and both are clamped to the recorded screen
+  or region. A corner drag writes the new relative size back to settings
+- A floating control strip next to the camera with stop, pause/resume, close, and a
+  timer. It is a separate `sharingType = .none` panel, so it never enters the file
+- Explicit **Open Camera / Close Camera** during a recording; the menu disables the
+  camera for window-only captures
+- Settings → Camera: auto-open on recording (off by default), device selection,
+  default layout, quality (720p / 1080p / device maximum; 1080p30 by default),
+  mirroring, 2 pt white border, and shadow
+- Camera windows use the bottom-right of the selected display, or the bottom-right
+  inside a region selection, with a 24 pt margin
+- A disconnected camera leaves a localized placeholder and keeps the screen
+  recording running; the preview session retries every two seconds and reattaches
+- Background cursor composition yields to a live take: a process-wide gate pauses
+  the export between frames, and only one export runs at a time
+
+### Changed
+
+- The camera is no longer recorded to `<stem>.camera.mov`; old recordings remain
+  readable, and new takes produce one video file
+- `MetalCursorCompositor` no longer reads or draws camera frames; the screen frame
+  is the only source
+- Full screen camera uses an opaque `.statusBar` panel. `.screenSaver` looked right
+  but starved the encoder: a 32 s take dropped 491 frames; the new panel dropped 0
+- All menu key equivalents, including `⌘Q` and `⌘,`, are gone. FrameRec responds to
+  no in-app shortcuts and registers no global hot keys
+- Camera device discovery falls back to `AVCaptureDevice.default(for:)`, so a camera
+  present at launch is not missed by an empty discovery session
+- Camera menu and settings strings are localized in Simplified Chinese, including
+  the rectangle aspect label `Free` → `自由`
+
+### Fixed
+
+- Resize handles no longer leak into a recording; they are hidden while a take is
+  active
+- A tiny region no longer produces a camera rectangle wider or taller than the
+  recorded pixels
+- Stopping one take while starting another no longer lets the previous take's
+  composition steal encoder capacity from the new recording
+- A failed camera reconnect now keeps retrying instead of silently stopping after
+  the first attempt
 
 ## [0.1.2] — 2026-12-12
 

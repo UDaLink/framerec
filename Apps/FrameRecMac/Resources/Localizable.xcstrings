@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ permission needed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要%@权限"
+          }
+        }
+      }
+    },
     "%d recordings, %@": {
       "localizations": {
         "zh-Hans": {
@@ -37,6 +48,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "10 秒"
+          }
+        }
+      }
+    },
+    "1080p30 is enough for a talking-head bubble and keeps the encoder idle. Device maximum is for 4K cameras.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1080p30 足以满足口播小窗，且不会给编码器增加负担。设备最高适合 4K 摄像头。"
           }
         }
       }
@@ -91,6 +113,17 @@
         }
       }
     },
+    "A 2 pt outline keeps the bubble readable on light and dark backgrounds.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 pt 描边让圆形/矩形小窗在明暗背景上都清晰可见。"
+          }
+        }
+      }
+    },
     "A recording is still running.": {
       "localizations": {
         "zh-Hans": {
@@ -141,6 +174,16 @@
         }
       }
     },
+    "Accessibility permission needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要辅助功能权限"
+          }
+        }
+      }
+    },
     "Apache 2.0": {
       "extractionState": "manual",
       "localizations": {
@@ -148,6 +191,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Apache 2.0"
+          }
+        }
+      }
+    },
+    "Appearance": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外观"
+          }
+        }
+      }
+    },
+    "Apply": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用"
           }
         }
       }
@@ -202,6 +267,17 @@
         }
       }
     },
+    "Camera Layout": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头布局"
+          }
+        }
+      }
+    },
     "Camera bubble": {
       "localizations": {
         "zh-Hans": {
@@ -217,7 +293,84 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "摄像头画面不会离开这台 Mac，任何内容都不上传。"
+            "value": "摄像头画面不会离开这台 Mac，绝不上传。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Camera off": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头已关闭"
+          }
+        }
+      }
+    },
+    "Camera permission needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要摄像头权限"
+          }
+        }
+      }
+    },
+    "Camera unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头不可用"
+          }
+        }
+      }
+    },
+    "Camera unavailable for this recording": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次录制无法使用摄像头"
+          }
+        }
+      }
+    },
+    "Camera unavailable, recording without it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头不可用，将在无摄像头情况下继续录制。"
+          }
+        }
+      }
+    },
+    "Camera unavailable, recording without it: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头不可用，将在无摄像头情况下继续录制：%@"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
           }
         }
       }
@@ -242,12 +395,56 @@
         }
       }
     },
+    "Circle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圆形"
+          }
+        }
+      }
+    },
+    "Circle diameter": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圆形直径"
+          }
+        }
+      }
+    },
+    "Circle size": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圆形尺寸"
+          }
+        }
+      }
+    },
     "Click, then press the new combination.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "点击后按下新的组合键。"
+          }
+        }
+      }
+    },
+    "Close Camera": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭摄像头"
           }
         }
       }
@@ -302,6 +499,28 @@
         }
       }
     },
+    "Corner Circle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右下角圆形"
+          }
+        }
+      }
+    },
+    "Could not start camera": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动摄像头"
+          }
+        }
+      }
+    },
     "Could not start recording": {
       "localizations": {
         "zh-Hans": {
@@ -318,6 +537,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "倒计时"
+          }
+        }
+      }
+    },
+    "Current: %d%%": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前：%d%%"
           }
         }
       }
@@ -352,6 +582,39 @@
         }
       }
     },
+    "Custom…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义…"
+          }
+        }
+      }
+    },
+    "Custom… (%d%%)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义…（%d%%）"
+          }
+        }
+      }
+    },
+    "Default layout": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认布局"
+          }
+        }
+      }
+    },
     "Delete": {
       "localizations": {
         "zh-Hans": {
@@ -368,6 +631,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "设备"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Device maximum": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备最高"
           }
         }
       }
@@ -438,6 +713,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "启用快捷键"
+          }
+        }
+      }
+    },
+    "Enter a percentage of the screen height.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入屏幕高度的百分比。"
+          }
+        }
+      }
+    },
+    "Enter a percentage of the screen width.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入屏幕宽度的百分比。"
           }
         }
       }
@@ -519,6 +816,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "FrameRec 需要看到屏幕才能录制。macOS 只会询问一次，之后你可以随时在系统设置里撤销。"
+          }
+        }
+      }
+    },
+    "Free": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自由"
+          }
+        }
+      }
+    },
+    "Full Screen Camera": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏摄像头"
+          }
+        }
+      }
+    },
+    "Full screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏"
           }
         }
       }
@@ -653,12 +983,34 @@
         }
       }
     },
+    "Large": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大"
+          }
+        }
+      }
+    },
     "Launch at login": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "登录时启动"
+          }
+        }
+      }
+    },
+    "Layout": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "布局"
           }
         }
       }
@@ -683,6 +1035,17 @@
         }
       }
     },
+    "Live camera": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时摄像头"
+          }
+        }
+      }
+    },
     "Margin": {
       "localizations": {
         "zh-Hans": {
@@ -699,6 +1062,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "以 1080p60 计：轻量 8 Mbps、标准 16 Mbps、高清 32 Mbps，随分辨率线性放大。"
+          }
+        }
+      }
+    },
+    "Medium": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中"
           }
         }
       }
@@ -720,6 +1094,27 @@
           "stringUnit": {
             "state": "translated",
             "value": "麦克风"
+          }
+        }
+      }
+    },
+    "Microphone permission needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要麦克风权限"
+          }
+        }
+      }
+    },
+    "Mirror preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "镜像预览"
           }
         }
       }
@@ -760,6 +1155,59 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅在你开启麦克风录制时需要。"
+          }
+        }
+      }
+    },
+    "No camera detected — clicking will ask for permission": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到摄像头 — 点击后将请求权限"
+          }
+        }
+      }
+    },
+    "No camera detected.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未检测到摄像头。"
+          }
+        }
+      }
+    },
+    "No camera found": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到摄像头"
+          }
+        }
+      }
+    },
+    "No camera is available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可用的摄像头"
+          }
+        }
+      }
+    },
+    "No camera was found. Connect a camera and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到摄像头。请连接摄像头后重试。"
           }
         }
       }
@@ -814,6 +1262,17 @@
         }
       }
     },
+    "Off by default. You can still open the camera from the menu at any time while recording.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭。录制过程中仍可随时从菜单打开摄像头。"
+          }
+        }
+      }
+    },
     "Off by default: the pointer is recorded as data so it can be restyled, and so the video stays stable frame to frame.": {
       "localizations": {
         "zh-Hans": {
@@ -834,12 +1293,45 @@
         }
       }
     },
+    "Open Camera": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开摄像头"
+          }
+        }
+      }
+    },
     "Open Settings": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "打开设置"
+          }
+        }
+      }
+    },
+    "Open System Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开系统设置"
+          }
+        }
+      }
+    },
+    "Open when recording starts": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始录制时自动打开"
           }
         }
       }
@@ -900,6 +1392,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已暂停于"
+          }
+        }
+      }
+    },
+    "Percentage of the screen height. The circle stays perfectly round.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "占屏幕高度的百分比。圆形始终保持正圆。"
+          }
+        }
+      }
+    },
+    "Percentage of the screen width.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "占屏幕宽度的百分比。"
           }
         }
       }
@@ -972,7 +1486,8 @@
             "value": "隐私"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "Product demo": {
       "localizations": {
@@ -1002,7 +1517,8 @@
             "value": "画质"
           }
         }
-      }
+      },
+      "extractionState": "manual"
     },
     "Quit FrameRec": {
       "localizations": {
@@ -1040,6 +1556,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "录制"
+          }
+        }
+      }
+    },
+    "Record Camera": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录制摄像头"
           }
         }
       }
@@ -1150,6 +1677,61 @@
           "stringUnit": {
             "state": "translated",
             "value": "录制文件夹"
+          }
+        }
+      }
+    },
+    "Rectangle": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矩形"
+          }
+        }
+      }
+    },
+    "Rectangle Aspect": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矩形比例"
+          }
+        }
+      }
+    },
+    "Rectangle Window": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矩形小窗"
+          }
+        }
+      }
+    },
+    "Rectangle aspect": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矩形比例"
+          }
+        }
+      }
+    },
+    "Rectangle width": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "矩形宽度"
           }
         }
       }
@@ -1265,6 +1847,17 @@
         }
       }
     },
+    "Shadow": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阴影"
+          }
+        }
+      }
+    },
     "Shortcuts": {
       "localizations": {
         "zh-Hans": {
@@ -1295,6 +1888,50 @@
         }
       }
     },
+    "Shows you the mirror image people expect from a selfie camera. The recording matches the preview.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "像自拍一样显示镜像画面，录制结果与预览一致。"
+          }
+        }
+      }
+    },
+    "Size": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尺寸"
+          }
+        }
+      }
+    },
+    "Sizes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尺寸"
+          }
+        }
+      }
+    },
+    "Small": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小"
+          }
+        }
+      }
+    },
     "Sound feedback": {
       "localizations": {
         "zh-Hans": {
@@ -1321,6 +1958,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "标准"
+          }
+        }
+      }
+    },
+    "Starting camera…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动摄像头…"
           }
         }
       }
@@ -1426,6 +2074,47 @@
         }
       }
     },
+    "The camera could not be attached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接摄像头"
+          }
+        }
+      }
+    },
+    "The camera could not be attached: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接摄像头：%@"
+          }
+        }
+      }
+    },
+    "The camera is a real always-on-top window, captured directly by the screen recorder. What you arrange on screen is what lands in the file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头是一个真实的置顶窗口，由录屏器直接采集。你在屏幕上怎么摆，成片里就是什么样。"
+          }
+        }
+      }
+    },
+    "The camera session failed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摄像头会话失败：%@"
+          }
+        }
+      }
+    },
     "These work from any app and need no Accessibility permission.": {
       "localizations": {
         "zh-Hans": {
@@ -1466,6 +2155,27 @@
         }
       }
     },
+    "Turn on %@ for FrameRec in System Settings → Privacy & Security, then try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「系统设置 → 隐私与安全性」中为 FrameRec 打开%@，然后重试。"
+          }
+        }
+      }
+    },
+    "Turn on FrameRec in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen FrameRec. macOS only applies the change to a fresh launch of the app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中打开 FrameRec，然后退出并重新打开 FrameRec。macOS 仅会在 App 重新启动后应用此更改。"
+          }
+        }
+      }
+    },
     "Up to 1080p": {
       "localizations": {
         "zh-Hans": {
@@ -1482,6 +2192,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "最高 1440p"
+          }
+        }
+      }
+    },
+    "Used the first time you click Record Camera. The menu can switch layouts mid-recording.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第一次点击“录制摄像头”时使用。录制中可通过菜单切换布局。"
           }
         }
       }
@@ -1533,6 +2254,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "欢迎使用 FrameRec"
+          }
+        }
+      }
+    },
+    "White border": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "白色描边"
+          }
+        }
+      }
+    },
+    "Window recordings cannot include the camera overlay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口录制不支持叠加摄像头。"
+          }
+        }
+      }
+    },
+    "Window recordings cannot include the camera overlay. Record a display or a region instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口录制不支持叠加摄像头。请改为录制显示器或选区。"
           }
         }
       }
@@ -1603,46 +2357,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "必需"
-          }
-        }
-      }
-    },
-    "Microphone permission needed": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要麦克风权限"
-          }
-        }
-      }
-    },
-    "Camera permission needed": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要摄像头权限"
-          }
-        }
-      }
-    },
-    "Accessibility permission needed": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要辅助功能权限"
-          }
-        }
-      }
-    },
-    "Turn on %@ for FrameRec in System Settings → Privacy & Security, then try again.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请在「系统设置 → 隐私与安全性」中为 FrameRec 打开%@，然后重试。"
           }
         }
       }

@@ -1,7 +1,11 @@
 # ADR-0007: The camera is a separate file, composited offline
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0009](0009-live-camera-window.md)
 - **Date**: 2026-12-12
+
+> **Superseded.** v0.2.0 replaced the sidecar file and offline composite with a
+> real camera window captured by ScreenCaptureKit. The reasoning below is kept for
+> history; see ADR-0009 for the current design.
 
 ## Context
 

@@ -160,7 +160,6 @@ final class CoordinatorFixture {
                 return sink
             },
             makeCursorRecorder: { nil },
-            makeCameraRecorder: { nil },
             compositor: compositor,
             permissions: permissions,
             clock: clock,

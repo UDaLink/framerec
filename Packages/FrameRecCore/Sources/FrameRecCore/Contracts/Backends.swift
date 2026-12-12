@@ -158,43 +158,31 @@ public protocol FragmentReporting: AnyObject {
 public struct CompositionRequest: Sendable {
     public var sourceURL: URL
     public var cursorTrackURL: URL?
-    public var cameraURL: URL?
-    /// How far into its own timeline the camera already was when the screen
-    /// recording started. The bubble is shifted by this much so both tracks
-    /// describe the same instant.
-    public var cameraStartOffset: FrameTimestamp
     public var outputURL: URL
     public var cursor: CursorSettings
-    public var camera: CameraSettings
     public var video: VideoSettings
     public var preparation: CapturePreparation
 
     public init(
         sourceURL: URL,
         cursorTrackURL: URL?,
-        cameraURL: URL?,
-        cameraStartOffset: FrameTimestamp = .zero,
         outputURL: URL,
         cursor: CursorSettings,
-        camera: CameraSettings,
         video: VideoSettings,
         preparation: CapturePreparation
     ) {
         self.sourceURL = sourceURL
         self.cursorTrackURL = cursorTrackURL
-        self.cameraURL = cameraURL
-        self.cameraStartOffset = cameraStartOffset
         self.outputURL = outputURL
         self.cursor = cursor
-        self.camera = camera
         self.video = video
         self.preparation = preparation
     }
 }
 
-/// Renders the cursor track (and optionally the camera) onto the captured
-/// video. Kept behind a protocol because the Metal implementation is macOS
-/// specific while the orchestration around it is not.
+/// Renders the cursor track onto the captured video. Kept behind a protocol
+/// because the Metal implementation is macOS specific while the orchestration
+/// around it is not.
 public protocol Compositor: AnyObject {
     func compose(_ request: CompositionRequest, progress: (@Sendable (Double) -> Void)?) async throws
 }
@@ -228,27 +216,6 @@ public protocol CursorTrackRecorder: AnyObject {
     ) throws
 
     func stop() -> CursorTrackSummary?
-}
-
-// MARK: - Camera
-
-public struct CameraTrackInfo: Hashable, Sendable {
-    public var url: URL
-    public var pixelSize: PixelSize
-    public var duration: FrameTimestamp
-    public var startOffset: FrameTimestamp
-
-    public init(url: URL, pixelSize: PixelSize, duration: FrameTimestamp, startOffset: FrameTimestamp) {
-        self.url = url
-        self.pixelSize = pixelSize
-        self.duration = duration
-        self.startOffset = startOffset
-    }
-}
-
-public protocol CameraRecorder: AnyObject {
-    func start(settings: CameraSettings, outputURL: URL) async throws -> CameraTrackInfo
-    func stop() async -> CameraTrackInfo?
 }
 
 // MARK: - Environment

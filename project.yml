@@ -12,8 +12,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
-    MARKETING_VERSION: "0.1.2"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "4"
     ENABLE_HARDENED_RUNTIME: YES
     DEAD_CODE_STRIPPING: YES
     CLANG_ENABLE_MODULES: YES
@@ -75,6 +75,8 @@ targets:
         product: FrameRecEncoder
       - package: FrameRecPlatformMac
         product: FrameRecRender
+      - package: FrameRecPlatformMac
+        product: FrameRecCamera
       - package: FrameRecPlatformMac
         product: FrameRecSystem
       - package: FrameRecUI

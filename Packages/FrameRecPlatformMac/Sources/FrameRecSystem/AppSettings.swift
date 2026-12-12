@@ -59,14 +59,22 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.launchAtLogin = launchAtLogin
     }
 
+    /// Camera settings with the device picker folded in. The picker lives in
+    /// `preferredCameraUID` for historical reasons; every consumer should see
+    /// one resolved value.
+    public var effectiveCameraSettings: CameraSettings {
+        var camera = self.camera
+        camera.deviceUID = preferredCameraUID
+        return camera
+    }
+
     /// Builds the recording configuration for a given source from these
     /// settings. One place, so the menu bar, the region overlay and the settings
     /// window can never disagree about what will be recorded.
     public func recordingConfiguration(for source: CaptureSource) -> RecordingConfiguration {
         var audio = self.audio
         audio.microphoneDeviceUID = preferredMicrophoneUID
-        var camera = self.camera
-        camera.deviceUID = preferredCameraUID
+        let camera = self.effectiveCameraSettings
         return RecordingConfiguration(
             source: source,
             video: video,

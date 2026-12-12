@@ -198,34 +198,6 @@ public struct CursorSettings: Hashable, Sendable, Codable {
     public static let `default` = CursorSettings()
 }
 
-// MARK: - Camera
-
-public struct CameraSettings: Hashable, Sendable, Codable {
-    public var enabled: Bool
-    public var deviceUID: String?
-    /// Fraction of the shorter edge used for the picture-in-picture bubble.
-    public var sizeRatio: Double
-    public var marginRatio: Double
-    /// Corner radius as a fraction of the bubble's shorter edge.
-    public var cornerRadiusRatio: Double
-
-    public init(
-        enabled: Bool = false,
-        deviceUID: String? = nil,
-        sizeRatio: Double = 0.18,
-        marginRatio: Double = 0.03,
-        cornerRadiusRatio: Double = 0.5
-    ) {
-        self.enabled = enabled
-        self.deviceUID = deviceUID
-        self.sizeRatio = sizeRatio
-        self.marginRatio = marginRatio
-        self.cornerRadiusRatio = cornerRadiusRatio
-    }
-
-    public static let `default` = CameraSettings()
-}
-
 // MARK: - Output
 
 public struct OutputSettings: Hashable, Sendable, Codable {

@@ -5,8 +5,7 @@ import CoreVideo
 import FrameRecCore
 import FrameRecEncoder
 
-/// Burns the recorded cursor track (and the optional camera bubble) into the
-/// captured video.
+/// Burns the recorded cursor track into the captured video.
 ///
 /// Decode → Metal → encode, all on the GPU: the decoded frame never touches
 /// system memory, and the encoder receives the composed pixel buffer through a
@@ -26,7 +25,7 @@ public final class MetalCursorCompositor: Compositor {
         // Metadata is loaded with the modern async API here; the frame loop
         // itself stays synchronous so the reader and writer inputs can be kept
         // in lockstep without hopping actors per frame.
-        try await Task.detached(priority: .userInitiated) { [renderer] in
+        try await Task.detached(priority: .utility) { [renderer] in
             let asset = AVURLAsset(url: request.sourceURL)
             let videoTracks = try await asset.loadTracks(withMediaType: .video)
             guard let videoTrack = videoTracks.first else {
@@ -40,21 +39,12 @@ public final class MetalCursorCompositor: Compositor {
                 audioFormats.append(try await track.load(.formatDescriptions).first)
             }
             let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
-            var cameraTrack: AVAssetTrack?
-            var cameraAsset: AVURLAsset?
-            if let cameraURL = request.cameraURL, request.camera.enabled {
-                let asset = AVURLAsset(url: cameraURL)
-                cameraAsset = asset
-                cameraTrack = try await asset.loadTracks(withMediaType: .video).first
-            }
             try await Self.perform(
                 request: request,
                 asset: asset,
                 videoTrack: videoTrack,
                 audioTracks: audioTracks,
                 audioFormats: audioFormats,
-                cameraTrack: cameraTrack,
-                cameraAsset: cameraAsset,
                 duration: assetDuration,
                 naturalSize: naturalSize,
                 nominalFrameRate: nominalFrameRate,
@@ -72,8 +62,6 @@ public final class MetalCursorCompositor: Compositor {
         videoTrack: AVAssetTrack,
         audioTracks: [AVAssetTrack],
         audioFormats: [CMFormatDescription?],
-        cameraTrack: AVAssetTrack?,
-        cameraAsset: AVURLAsset?,
         duration assetDuration: CMTime,
         naturalSize: CGSize,
         nominalFrameRate: Float,
@@ -177,39 +165,6 @@ public final class MetalCursorCompositor: Compositor {
         }
         writer.startSession(atSourceTime: .zero)
 
-        // Camera frames are pulled lazily: the bubble is usually a few seconds
-        // behind the screen, and decoding all of it up front would waste memory.
-        var cameraReader: AVAssetReader?
-        var cameraOutput: AVAssetReaderTrackOutput?
-        var currentCameraFrame: CVPixelBuffer?
-        var currentCameraTime = CMTime.negativeInfinity
-        var cameraFrameCount = 0
-        if request.cameraURL != nil, request.camera.enabled {
-            // A track belongs to the asset instance that produced it; building a
-            // second AVURLAsset here made `canAdd` fail and silently dropped the
-            // camera bubble from every export.
-            if let track = cameraTrack, let cameraAsset,
-               let camReader = try? AVAssetReader(asset: cameraAsset) {
-                let output = AVAssetReaderTrackOutput(
-                    track: track,
-                    outputSettings: [
-                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                    ]
-                )
-                output.alwaysCopiesSampleData = false
-                if camReader.canAdd(output) {
-                    camReader.add(output)
-                    camReader.startReading()
-                    cameraReader = camReader
-                    cameraOutput = output
-                } else {
-                    FrameRecLog.write("camera: reader refused the track")
-                }
-            } else {
-                FrameRecLog.write("camera: no track or no reader (track=\(cameraTrack != nil))")
-            }
-        }
-
         let scale = Float(request.preparation.scaleFactor)
         let duration = CMTimeGetSeconds(assetDuration)
         var frameIndex = 0
@@ -234,27 +189,14 @@ public final class MetalCursorCompositor: Compositor {
 
         while let sample = videoOutput.copyNextSampleBuffer() {
             guard !failed else { break }
+            // A live take always wins. Pausing between frames means the GPU
+            // and encoder are free the moment the user starts recording.
+            BackgroundWorkGate.shared.waitUntilRecordingStops()
             try waitForCapacity(videoInput)
             guard let imageBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let presentationTime = CMSampleBufferGetPresentationTimeStamp(sample)
             lastPresentationTime = presentationTime
             let timestamp = FrameTimestamp(seconds: CMTimeGetSeconds(presentationTime))
-
-            // Keep the camera bubble roughly in sync.
-            if let cameraOutput, let cameraReader {
-                // Camera frames are pulled until the one that belongs to this
-                // instant: camera time + pre-roll offset == screen time.
-                let cameraDeadline = presentationTime - CMTime(seconds: request.cameraStartOffset.seconds, preferredTimescale: 600)
-                while cameraReader.status == .reading, currentCameraTime <= cameraDeadline {
-                    guard let cameraSample = cameraOutput.copyNextSampleBuffer() else { break }
-                    let cameraPTS = CMSampleBufferGetPresentationTimeStamp(cameraSample)
-                    if let cameraBuffer = CMSampleBufferGetImageBuffer(cameraSample) {
-                        currentCameraFrame = cameraBuffer
-                        currentCameraTime = cameraPTS
-                        cameraFrameCount += 1
-                    }
-                }
-            }
 
             var outputBuffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outputBuffer)
@@ -272,16 +214,11 @@ public final class MetalCursorCompositor: Compositor {
                 width: 13 * Double(scale) * cursorSettings.cursorScale,
                 height: 19 * Double(scale) * cursorSettings.cursorScale
             )
-            let cameraRect = cameraRect(for: sourceSize, settings: request.camera)
-
             let rendered = renderer.render(
                 base: imageBuffer,
                 into: outputBuffer,
                 cursor: state,
-                cursorSize: cursorSize,
-                camera: currentCameraFrame,
-                cameraRect: cameraRect,
-                cornerRadiusRatio: request.camera.cornerRadiusRatio
+                cursorSize: cursorSize
             )
             guard rendered else {
                 failed = true
@@ -324,15 +261,12 @@ public final class MetalCursorCompositor: Compositor {
             }
         }
 
-        cameraReader?.cancelReading()
-        FrameRecLog.write(String(format: "compose loop ended: frames=%d lastPTS=%.3f readerStatus=%d assetDuration=%.3f failed=%d cameraFrames=%d cameraOffset=%.3f",
+        FrameRecLog.write(String(format: "compose loop ended: frames=%d lastPTS=%.3f readerStatus=%d assetDuration=%.3f failed=%d",
                                   frameIndex,
                                   CMTimeGetSeconds(lastPresentationTime),
                                   reader.status.rawValue,
                                   CMTimeGetSeconds(assetDuration),
-                                  failed ? 1 : 0,
-                                  cameraFrameCount,
-                                  request.cameraStartOffset.seconds))
+                                  failed ? 1 : 0))
         if reader.status == .failed {
             writer.cancelWriting()
             throw FrameRecError.compositionFailed(reader.error?.localizedDescription ?? "Reading failed")
@@ -420,18 +354,6 @@ public final class MetalCursorCompositor: Compositor {
         }
     }
 
-    private static func cameraRect(for size: PixelSize, settings: CameraSettings) -> CGRect {
-        let shorter = Double(min(size.width, size.height))
-        let bubbleWidth = shorter * settings.sizeRatio
-        let bubbleHeight = bubbleWidth * 9 / 16
-        let margin = shorter * settings.marginRatio
-        return CGRect(
-            x: Double(size.width) - bubbleWidth - margin,
-            y: Double(size.height) - bubbleHeight - margin,
-            width: bubbleWidth,
-            height: bubbleHeight
-        )
-    }
 }
 
 // MARK: - GIF and thumbnails

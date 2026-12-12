@@ -153,3 +153,48 @@ writer refusals stayed in.
   composed video keeps that cadence (no frame-rate conversion or duplication).
 - Composition is roughly real-time on this machine for 4K takes; a 103 s take needs
   about two minutes.
+
+## Round 3 — 2026-12-12 (v0.2.0 camera)
+
+The v0.2 pass replaced the offline camera composite with a live camera window. All
+cases below ran on the installed `/Applications/FrameRec.app`, through the real menu
+bar item and ScreenCaptureKit. The camera feed itself is not included in this report;
+screenshots were taken outside the camera area or cropped to settings UI.
+
+### Matrix
+
+| # | Case | Result | Evidence |
+| --- | --- | --- | --- |
+| 1 | Corner circle, default medium | Pass | 200 × 200 pt at the bottom-right with a 24 pt margin; live preview, mirror, 2 pt white border, shadow; camera visible in raw and composed frames |
+| 2 | Drag the circle | Pass | Window moved from (1486, 888) to (1186, 588); the control strip followed from (1477, 834) to (1177, 800) |
+| 3 | Resize the circle | Pass | Corner drag 200 → 296 pt, still a perfect circle; control strip followed; menu showed `Custom… (27%)` |
+| 4 | Size preset “Large” while live | Pass | 296 → 278 pt with the window centre preserved (old centre 1334, 640; new 1195, 501 + 139) instead of snapping back to the corner |
+| 5 | Rectangle 16:9 / 9:16 / 3:4 | Pass | 599 × 337, 599 × 1064 (right edge, strip moved to the left at 857, 549), and 599 × 798; border and shadow intact |
+| 6 | Full screen camera | Pass | 1710 × 1112 at (0, 0), covers menu bar and Dock; 27 s take with `writerNotReadyDrops=0` after switching from `.screenSaver` to opaque `.statusBar` |
+| 7 | Camera appears before the countdown | Pass | With `countdownSeconds=3`, the 200 × 200 window existed within 1 s while the 240 × 200 countdown panel was still visible; `preparing/recording` only arrived after 3 s |
+| 8 | Normal display recording, auto-open off | Pass | No camera window in the process window list; 9.717 s take, `writerNotReadyDrops=0` |
+| 9 | Region recording, camera opened mid-take | Pass | Selection (400, 300)–(1100, 850), camera 282 × 502 at (793, 324), entirely inside the selection; raw 1400 × 1100 @ 58 fps, `writerNotReadyDrops=0` |
+| 10 | Window-only recording | Pass | **Open Camera** is disabled in the menu and no camera window appears; the take records and stops normally |
+| 11 | No menu shortcuts | Pass | AX dump of every menu item: no `AXMenuItemCmdChar` or glyph; every item is constructed with `keyEquivalent: ""` |
+| 12 | Cursor movement while recording | Pass | 16 s display take with the pointer moved continuously on a Lissajous path; `writerNotReadyDrops=0`, `slowAppends=0`, `maxAppend=1.5 ms` |
+| 13 | Composition vs. a new take | Pass | A 13.967 s take's composition paused while a 22.167 s camera take ran; it resumed after the stop (compose ended 10.7 s later). The live take reported `writerNotReadyDrops=0` |
+| 14 | Control strip is not captured | Pass | `sharingType = .none`; frames pulled from the take show the camera but not the strip, including when the strip overlaps the camera edge |
+| 15 | Pause / resume from the control strip | Pass | Physical click at (1539, 777) changed the log from `paused` to `recording` without activating FrameRec |
+| 16 | Settings and menu localization | Pass | Camera page, layout names, aspect names including `自由`, quality, appearance, and error strings are Chinese; screenshot below |
+| 19 | Full-screen control strip placement | Pass | Control strip at top centre (218 × 42 at 746, 12) above the opaque full-screen camera; excluded from capture |
+| 17 | Reconnect after a camera failure | Not physically tested | `CameraPreviewSession` re-arms its 2 s timer after a failed retry; the path is code-reviewed; no physical unplug was available on this machine |
+| 18 | Camera permission denied / no camera | Not physically simulated | Preflight paths are code-reviewed: permission request then Settings help; empty catalog alerts and does not start a take |
+
+### Settings
+
+![Camera settings, Simplified Chinese](images/manual-2026-12-12/camera-settings.png)
+
+### Notes
+
+- The system’s purple screen-recording capsule in the menu bar is still captured; it
+  is system UI and cannot be excluded by an app.
+- Full screen camera at a 60 fps recording encodes 30 fps camera content at 60 fps.
+  It is visually correct; whether to force 30 fps for full screen is left open for a
+  future pass.
+- The camera window is intentionally not draggable in full screen mode; circle and
+  rectangle layouts are draggable and resizable.

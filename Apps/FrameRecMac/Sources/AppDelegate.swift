@@ -3,6 +3,7 @@ import SwiftUI
 import FrameRecCore
 import FrameRecEngine
 import FrameRecRender
+import FrameRecCamera
 import FrameRecSystem
 import FrameRecDesignSystem
 import FrameRecFeatures
@@ -14,17 +15,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let hud = RecordingHUD()
     private let countdown = CountdownOverlay()
     private let regionOverlay = RegionSelectionOverlay()
+    private let camera = CameraWindowController()
 
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
     private var onboardingWindow: NSWindow?
     private var isStarting = false
+    private var activeSource: CaptureSource?
+    private var cameraLayout: CameraLayoutMode = .circle
+    private var cameraClock: Timer?
 
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        cameraLayout = environment.settings.camera.defaultLayout
         wireStatusItem()
         wireEnvironment()
+        wireCamera()
 
         environment.settingsStore.onChange = { [weak self] settings in
             Task { @MainActor in self?.applySettings(settings) }
@@ -72,15 +79,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func wireStatusItem() {
         statusItem.onRecord = { [weak self] source in self?.startRecording(source: source) }
+        statusItem.onRecordCamera = { [weak self] layout in self?.startCameraRecording(layout: layout) }
+        statusItem.onToggleCamera = { [weak self] in self?.toggleCamera() }
+        statusItem.onCameraLayoutChange = { [weak self] change in self?.applyCameraLayout(change) }
         statusItem.onRegion = { [weak self] in self?.selectRegion() }
         statusItem.onPause = { [weak self] in
             self?.environment.pause()
             self?.hud.update(state: .paused, statistics: .zero, elapsed: self?.environment.elapsed ?? .zero)
+            self?.refreshCameraControls()
         }
         statusItem.onResume = { [weak self] in
             guard let self else { return }
             self.environment.resume()
             self.hud.update(state: .recording, statistics: self.environment.statistics, elapsed: self.environment.elapsed)
+            self.refreshCameraControls()
         }
         statusItem.onStop = { [weak self] in self?.stopRecording() }
         statusItem.onCancel = { [weak self] in
@@ -98,6 +110,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.onHistory = { [weak self] in self?.showHistory() }
         statusItem.onSettings = { [weak self] in self?.showSettings() }
         statusItem.onQuit = { NSApp.terminate(nil) }
+        statusItem.onMenuWillOpen = { [weak self] in self?.refreshCameraMenu() }
+    }
+
+    private func wireCamera() {
+        camera.onStopRecording = { [weak self] in self?.stopRecording() }
+        camera.onTogglePause = { [weak self] in
+            self?.togglePause()
+            self?.refreshCameraControls()
+        }
+        camera.onCloseCamera = { [weak self] in self?.closeCamera() }
+        camera.onLayoutChanged = { [weak self] mode, ratio in
+            guard let self else { return }
+            self.environment.settingsStore.mutate { settings in
+                if mode == .circle {
+                    settings.camera.circleDiameterRatio = ratio
+                } else if mode == .rectangle {
+                    settings.camera.rectangleWidthRatio = ratio
+                }
+            }
+            self.cameraLayout = mode
+            self.refreshCameraMenu()
+        }
+        camera.onError = { [weak self] message in
+            self?.environment.onWarning?(message)
+        }
     }
 
     private func wireEnvironment() {
@@ -107,21 +144,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.update(state: state, statistics: self.environment.statistics, elapsed: self.environment.elapsed)
             switch state {
             case .finished(let artifact):
+                self.finishCameraForTake()
                 if self.environment.settings.playsFeedbackSounds { Sound.stop() }
                 if self.environment.settings.showsHUD {
                     self.hud.showSaved(url: artifact.shareableURL)
                 }
             case .failed(let error):
+                self.finishCameraForTake()
                 if self.environment.settings.playsFeedbackSounds { Sound.warn() }
                 self.hud.showError(error.shortDescription)
                 if !error.isPermissionIssue {
                     Alerts.error(error.localizedDescription, title: L("Recording failed"))
                 }
+            case .idle:
+                self.finishCameraForTake()
             case .recording:
                 if self.environment.settings.showsHUD { self.hud.show() }
+                self.refreshCameraControls()
+            case .paused, .stopping, .finalizing:
+                self.refreshCameraControls()
             default:
                 break
             }
+            self.refreshCameraMenu()
+            self.startCameraClockIfNeeded()
         }
 
         environment.onStatistics = { [weak self] stats in
@@ -148,6 +194,243 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applySettings(_ settings: AppSettings) {
         if !settings.launchAtLogin, LaunchAtLogin.isEnabled {
             LaunchAtLogin.setEnabled(false)
+        }
+        if !environment.state.isActive {
+            cameraLayout = settings.camera.defaultLayout
+        }
+        if camera.isVisible {
+            camera.apply(settings: settings.camera)
+        }
+        refreshCameraMenu()
+    }
+
+    // MARK: - Camera
+
+    private func startCameraRecording(layout: CameraLayoutMode) {
+        guard !isStarting, !environment.state.isActive else { return }
+        cameraLayout = layout
+
+        Task {
+            guard await ensureCameraReady() else { return }
+            guard let target = cameraTarget(for: .display(DisplayIdentifier(rawValue: CGMainDisplayID()))) else { return }
+            do {
+                try await camera.show(
+                    layout: layout,
+                    in: target.area,
+                    on: target.screen,
+                    settings: environment.settings.effectiveCameraSettings,
+                    isRecording: false,
+                    isPaused: false,
+                    elapsed: .zero
+                )
+            } catch {
+                presentCameraError(error)
+                return
+            }
+            startCameraClockIfNeeded()
+            refreshCameraMenu()
+            startRecording(source: .display(DisplayIdentifier(rawValue: CGMainDisplayID())), cameraAlreadyVisible: true)
+        }
+    }
+
+    private func ensureCameraReady() async -> Bool {
+        let status = environment.permissions.status(of: .camera)
+        if status != .granted {
+            let result = await environment.permissions.request(.camera)
+            guard result == .granted else {
+                presentPermissionHelp(for: .camera)
+                return false
+            }
+        }
+        guard !environment.catalog.cameras().isEmpty else {
+            Alerts.error(
+                L("No camera was found. Connect a camera and try again."),
+                title: L("Camera unavailable")
+            )
+            return false
+        }
+        return true
+    }
+
+    private func toggleCamera() {
+        guard environment.state.isActive else { return }
+        if camera.isVisible {
+            closeCamera()
+            return
+        }
+        guard let source = activeSource, let target = cameraTarget(for: source) else {
+            Alerts.error(
+                L("Window recordings cannot include the camera overlay. Record a display or a region instead."),
+                title: L("Camera unavailable for this recording")
+            )
+            return
+        }
+
+        Task {
+            guard await ensureCameraReady() else { return }
+            do {
+                try await camera.show(
+                    layout: cameraLayout,
+                    in: target.area,
+                    on: target.screen,
+                    settings: environment.settings.effectiveCameraSettings,
+                    isRecording: environment.state == .recording || environment.state == .paused,
+                    isPaused: environment.state == .paused,
+                    elapsed: environment.elapsed
+                )
+            } catch {
+                presentCameraError(error)
+                return
+            }
+            startCameraClockIfNeeded()
+            refreshCameraMenu()
+        }
+    }
+
+    private func closeCamera() {
+        guard camera.isVisible else { return }
+        camera.hide()
+        stopCameraClock()
+        refreshCameraMenu()
+    }
+
+    private func finishCameraForTake() {
+        if camera.isVisible { camera.hide() }
+        stopCameraClock()
+        activeSource = nil
+        refreshCameraMenu()
+    }
+
+    private func presentCameraError(_ error: Error) {
+        if case .permissionDenied(let kind) = (error as? FrameRecError ?? .cameraUnavailable(error.localizedDescription)) {
+            presentPermissionHelp(for: kind)
+        } else {
+            Alerts.error(error.localizedDescription, title: L("Could not start camera"))
+        }
+    }
+
+    private func applyCameraLayout(_ change: CameraLayoutChange) {
+        var settings = environment.settings.camera
+        let layout = camera.isVisible ? camera.layout : cameraLayout
+
+        switch change {
+        case .layout(let mode):
+            cameraLayout = mode
+            settings.defaultLayout = mode
+        case .size(let preset):
+            settings.apply(preset, layout: layout)
+        case .customSize(let ratio):
+            if layout == .circle {
+                settings.circleDiameterRatio = min(0.60, max(0.06, ratio))
+            } else if layout == .rectangle {
+                settings.rectangleWidthRatio = min(0.90, max(0.08, ratio))
+            }
+        case .aspect(let aspect):
+            settings.rectangleAspect = aspect
+        }
+
+        environment.settingsStore.mutate { $0.camera = settings }
+
+        if camera.isVisible, let target = cameraTarget(for: activeSource) {
+            if case .layout(let mode) = change {
+                camera.update(layout: mode, in: target.area, on: target.screen, settings: settings)
+            } else {
+                camera.apply(settings: settings)
+                if case .size = change {
+                    camera.resizeToCurrentSettings()
+                } else if case .customSize = change {
+                    camera.resizeToCurrentSettings()
+                } else if case .aspect = change, camera.layout == .rectangle {
+                    camera.resizeToCurrentSettings()
+                }
+            }
+        }
+        refreshCameraMenu()
+    }
+
+    private func refreshCameraMenu() {
+        let supported: Bool
+        if let source = activeSource, case .window = source {
+            supported = false
+        } else {
+            supported = true
+        }
+        statusItem.updateCamera(CameraMenuContext(
+            isAvailable: !environment.catalog.cameras().isEmpty,
+            isSupported: supported,
+            isOn: camera.isVisible,
+            layout: camera.isVisible ? camera.layout : cameraLayout,
+            settings: environment.settings.camera
+        ))
+    }
+
+    private func refreshCameraControls() {
+        guard camera.isVisible else { return }
+        let state = environment.state
+        camera.updateRecording(
+            isRecording: state == .recording || state == .paused,
+            isPaused: state == .paused,
+            elapsed: environment.elapsed
+        )
+    }
+
+    private func startCameraClockIfNeeded() {
+        guard camera.isVisible else {
+            stopCameraClock()
+            return
+        }
+        guard cameraClock == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshCameraControls() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        cameraClock = timer
+    }
+
+    private func stopCameraClock() {
+        cameraClock?.invalidate()
+        cameraClock = nil
+    }
+
+    /// The screen and the rectangle inside it that the camera must stay within.
+    /// A window recording has no rectangle because the camera cannot be part of
+    /// a window-only capture.
+    private func cameraTarget(for source: CaptureSource?) -> (screen: NSScreen, area: PixelRect)? {
+        guard let source else { return nil }
+        switch source {
+        case .display(let identifier):
+            guard let screen = screen(for: identifier) else { return nil }
+            return (
+                screen,
+                PixelRect(
+                    x: Double(screen.frame.minX),
+                    y: Double(screen.frame.minY),
+                    width: Int(screen.frame.width.rounded()),
+                    height: Int(screen.frame.height.rounded())
+                )
+            )
+        case .region(let selection):
+            guard let screen = screen(for: selection.display) else { return nil }
+            let frame = screen.frame
+            let rect = selection.rect
+            let appKitY = frame.minY + frame.height - CGFloat(rect.origin.y) - CGFloat(rect.size.height)
+            return (
+                screen,
+                PixelRect(
+                    x: Double(frame.minX) + rect.origin.x,
+                    y: Double(appKitY),
+                    width: rect.size.width,
+                    height: rect.size.height
+                )
+            )
+        case .window:
+            return nil
+        }
+    }
+
+    private func screen(for identifier: DisplayIdentifier) -> NSScreen? {
+        NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == identifier.rawValue
         }
     }
 
@@ -179,9 +462,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .display(DisplayIdentifier(rawValue: id))
     }
 
-    private func startRecording(source: CaptureSource) {
+    private func startRecording(source: CaptureSource, cameraAlreadyVisible: Bool = false) {
         guard !isStarting, !environment.state.isActive else { return }
         isStarting = true
+        activeSource = source
 
         Task {
             defer { isStarting = false }
@@ -194,23 +478,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if !(await waitForScreenRecordingGrant(within: 6)) {
                     // If macOS is showing its own consent dialog, stay quiet: two
                     // stacked explanations is worse than one native one.
-                    guard !environment.permissions.screenRecordingPromptIsShowing else { return }
+                    if environment.permissions.screenRecordingPromptIsShowing {
+                        if cameraAlreadyVisible { closeCamera() }
+                        activeSource = nil
+                        return
+                    }
                     presentScreenRecordingHelp()
+                    if cameraAlreadyVisible { closeCamera() }
+                    activeSource = nil
                     return
                 }
             }
 
-            // Audio and camera consent is per-device on macOS and is the only
-            // way to break the "notDetermined" deadlock: the engine refuses to
-            // start without it, and nothing else would ever ask.
+            // Audio consent is per-device on macOS and is the only way to break
+            // the "notDetermined" deadlock: the engine refuses to start without
+            // it, and nothing else would ever ask.
             let settings = environment.settings
             if settings.audio.capturesMicrophone,
                environment.permissions.status(of: .microphone) == .notDetermined {
                 _ = await environment.permissions.request(.microphone)
             }
-            if settings.camera.enabled,
-               environment.permissions.status(of: .camera) == .notDetermined {
-                _ = await environment.permissions.request(.camera)
+
+            var cameraForThisTake = cameraAlreadyVisible
+            if !cameraAlreadyVisible,
+               settings.camera.autoOpenDuringRecording,
+               let target = cameraTarget(for: source) {
+                if await cameraReadyForAutoOpen() {
+                    do {
+                        try await camera.show(
+                            layout: cameraLayout,
+                            in: target.area,
+                            on: target.screen,
+                            settings: settings.effectiveCameraSettings,
+                            isRecording: false,
+                            isPaused: false,
+                            elapsed: .zero
+                        )
+                        cameraForThisTake = true
+                        startCameraClockIfNeeded()
+                        refreshCameraMenu()
+                    } catch {
+                        environment.onWarning?(
+                            String(format: L("Camera unavailable, recording without it: %@"), error.localizedDescription)
+                        )
+                    }
+                } else {
+                    environment.onWarning?(L("Camera unavailable, recording without it."))
+                }
             }
 
             let seconds = environment.settings.countdownSeconds
@@ -221,8 +535,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try await environment.start(source: source)
                 if environment.settings.playsFeedbackSounds { Sound.start() }
+                startCameraClockIfNeeded()
+                refreshCameraMenu()
+                refreshCameraControls()
                 returnFocusToPreviousApp()
             } catch {
+                if cameraForThisTake, camera.isVisible {
+                    closeCamera()
+                }
+                activeSource = nil
                 let message = (error as? FrameRecError)?.localizedDescription ?? error.localizedDescription
                 if case .permissionDenied(let kind) = (error as? FrameRecError ?? .captureFailed(error.localizedDescription)) {
                     presentPermissionHelp(for: kind)
@@ -231,6 +552,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    private func cameraReadyForAutoOpen() async -> Bool {
+        var status = environment.permissions.status(of: .camera)
+        if status == .notDetermined {
+            status = await environment.permissions.request(.camera)
+        }
+        return status == .granted && !environment.catalog.cameras().isEmpty
     }
 
     private func stopRecording() {

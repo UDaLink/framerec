@@ -8,9 +8,9 @@ import FrameRecEncoder
 
 /// The Metal side of composition: three tiny pipelines and one render target.
 ///
-/// Everything is drawn as a quad, which is all a cursor, a click ripple and a
-/// camera bubble need. No video effect graph, no Core Image context — a 4K frame
-/// costs two full-screen passes plus a handful of small sprites.
+/// Everything is drawn as a quad, which is all a cursor and a click ripple need.
+/// No video effect graph, no Core Image context — a 4K frame costs one
+/// full-screen pass plus a handful of small sprites.
 final class MetalSceneRenderer {
     struct QuadUniforms {
         var rect: SIMD4<Float>
@@ -61,10 +61,7 @@ final class MetalSceneRenderer {
         base: CVPixelBuffer,
         into output: CVPixelBuffer,
         cursor: CursorRenderState?,
-        cursorSize: CGSize,
-        camera: CVPixelBuffer?,
-        cameraRect: CGRect,
-        cornerRadiusRatio: CGFloat
+        cursorSize: CGSize
     ) -> Bool {
         guard let textureCache else {
             NSLog("[FrameRec] renderer has no texture cache")
@@ -118,29 +115,6 @@ final class MetalSceneRenderer {
             viewport: SIMD4<Float>(Float(width), Float(height), 0, 0)
         )
         drawQuad(encoder: encoder, pipeline: basePipeline, texture: baseTexture, uniforms: &viewportUniforms)
-
-        // The texture must be created at the buffer's own resolution; asking for
-        // the on-screen bubble size makes CVMetalTextureCache reject the image,
-        // which is why the camera bubble used to be missing from every export.
-        if let camera,
-           let cameraTexture = texture(
-               from: camera,
-               cache: textureCache,
-               width: CVPixelBufferGetWidth(camera),
-               height: CVPixelBufferGetHeight(camera)
-           ) {
-            // The corner radius is clamped by the shorter side; feeding half the
-            // width into the shader turned the bubble into an ellipse whenever
-            // the rect was wider than it was tall.
-            let cornerRadius = Float(min(cameraRect.width, cameraRect.height) * cornerRadiusRatio)
-            var cameraUniforms = QuadUniforms(
-                rect: SIMD4<Float>(Float(cameraRect.origin.x), Float(cameraRect.origin.y), Float(cameraRect.width), Float(cameraRect.height)),
-                color: SIMD4<Float>(1, 1, 1, 1),
-                params: SIMD4<Float>(cornerRadius, 1, 0, 0),
-                viewport: SIMD4<Float>(Float(width), Float(height), 0, 0)
-            )
-            drawQuad(encoder: encoder, pipeline: spritePipeline, texture: cameraTexture, uniforms: &cameraUniforms)
-        }
 
         if let cursor, !cursor.activeHighlights.isEmpty {
             let radius = Float(max(cursor.highlightOpacity > 0 ? 1 : 0, 1))

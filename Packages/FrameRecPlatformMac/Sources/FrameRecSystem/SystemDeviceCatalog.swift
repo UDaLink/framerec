@@ -24,11 +24,23 @@ public final class SystemDeviceCatalog: DeviceCatalog {
     }
 
     public func cameras() -> [VideoDevice] {
+        let types: [AVCaptureDevice.DeviceType] = [
+            .builtInWideAngleCamera,
+            .external,
+            .continuityCamera
+        ]
         let session = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
+            deviceTypes: types,
             mediaType: .video,
             position: .unspecified
         )
-        return session.devices.map { VideoDevice(id: $0.uniqueID, name: $0.localizedName) }
+        // Right after launch (and while the camera daemon is still waking up)
+        // DiscoverySession can briefly return nothing even though a camera is
+        // present. Fall back to the default device so the menu never lies.
+        var devices = session.devices
+        if devices.isEmpty, let fallback = AVCaptureDevice.default(for: .video) {
+            devices = [fallback]
+        }
+        return devices.map { VideoDevice(id: $0.uniqueID, name: $0.localizedName) }
     }
 }

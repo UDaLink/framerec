@@ -11,7 +11,6 @@ public struct RecordingDependencies {
     public var makeCapture: () -> CaptureBackend
     public var makeSink: (RecordingConfiguration, RecordingSessionLayout) -> MediaSink
     public var makeCursorRecorder: () -> CursorTrackRecorder?
-    public var makeCameraRecorder: () -> CameraRecorder?
     public var makeMicrophone: () -> AudioFrameSource?
     public var compositor: Compositor?
     public var permissions: PermissionService
@@ -23,7 +22,6 @@ public struct RecordingDependencies {
         makeCapture: @escaping () -> CaptureBackend,
         makeSink: @escaping (RecordingConfiguration, RecordingSessionLayout) -> MediaSink,
         makeCursorRecorder: @escaping () -> CursorTrackRecorder? = { nil },
-        makeCameraRecorder: @escaping () -> CameraRecorder? = { nil },
         makeMicrophone: @escaping () -> AudioFrameSource? = { nil },
         compositor: Compositor? = nil,
         permissions: PermissionService,
@@ -34,7 +32,6 @@ public struct RecordingDependencies {
         self.makeCapture = makeCapture
         self.makeSink = makeSink
         self.makeCursorRecorder = makeCursorRecorder
-        self.makeCameraRecorder = makeCameraRecorder
         self.makeMicrophone = makeMicrophone
         self.compositor = compositor
         self.permissions = permissions

@@ -299,11 +299,14 @@ private struct CameraSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.l) {
                 SettingsSection(
-                    "Camera bubble",
-                    subtitle: "Recorded to its own file and composited afterwards, so turning the bubble off later costs nothing."
+                    "Live camera",
+                    subtitle: "The camera is a real always-on-top window, captured directly by the screen recorder. What you arrange on screen is what lands in the file."
                 ) {
-                    SettingRow("Record camera") {
-                        Toggle("", isOn: $model.settings.camera.enabled).labelsHidden()
+                    SettingRow(
+                        "Open when recording starts",
+                        help: "Off by default. You can still open the camera from the menu at any time while recording."
+                    ) {
+                        Toggle("", isOn: $model.settings.camera.autoOpenDuringRecording).labelsHidden()
                     }
                     RowDivider()
                     SettingRow("Device") {
@@ -319,22 +322,74 @@ private struct CameraSettingsView: View {
                         .frame(width: 240)
                     }
                     RowDivider()
-                    SettingRow("Bubble size") {
-                        Slider(value: $model.settings.camera.sizeRatio, in: 0.1...0.32, step: 0.01)
+                    SettingRow("Default layout", help: "Used the first time you click Record Camera. The menu can switch layouts mid-recording.")
+                    {
+                        Picker("", selection: $model.settings.camera.defaultLayout) {
+                            ForEach(CameraLayoutMode.allCases) { mode in
+                                Text(LocalizedStringKey(mode.displayName)).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 180)
+                    }
+                    RowDivider()
+                    SettingRow("Quality", help: "1080p30 is enough for a talking-head bubble and keeps the encoder idle. Device maximum is for 4K cameras.")
+                    {
+                        Picker("", selection: $model.settings.camera.quality) {
+                            ForEach(CameraQuality.allCases) { quality in
+                                Text(LocalizedStringKey(quality.displayName)).tag(quality)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 180)
+                    }
+                }
+
+                SettingsSection("Appearance") {
+                    SettingRow("Mirror preview", help: "Shows you the mirror image people expect from a selfie camera. The recording matches the preview.")
+                    {
+                        Toggle("", isOn: $model.settings.camera.mirrorsPreview).labelsHidden()
+                    }
+                    RowDivider()
+                    SettingRow("White border", help: "A 2 pt outline keeps the bubble readable on light and dark backgrounds.")
+                    {
+                        Toggle("", isOn: $model.settings.camera.showsBorder).labelsHidden()
+                    }
+                    RowDivider()
+                    SettingRow("Shadow") {
+                        Toggle("", isOn: $model.settings.camera.showsShadow).labelsHidden()
+                    }
+                }
+
+                SettingsSection("Sizes") {
+                    SettingRow("Circle diameter", help: "Percentage of the screen height. The circle stays perfectly round.")
+                    {
+                        Slider(value: $model.settings.camera.circleDiameterRatio, in: 0.06...0.60, step: 0.01)
                             .frame(width: 180)
-                        Text("\(Int(model.settings.camera.sizeRatio * 100))%")
+                        Text("\(Int((model.settings.camera.circleDiameterRatio * 100).rounded()))%")
                             .font(Theme.Typography.mono)
                             .foregroundStyle(Theme.secondaryText)
                             .frame(width: 46, alignment: .trailing)
                     }
                     RowDivider()
-                    SettingRow("Margin") {
-                        Slider(value: $model.settings.camera.marginRatio, in: 0.01...0.08, step: 0.005)
+                    SettingRow("Rectangle width", help: "Percentage of the screen width.")
+                    {
+                        Slider(value: $model.settings.camera.rectangleWidthRatio, in: 0.08...0.90, step: 0.01)
                             .frame(width: 180)
-                        Text("\(Int(model.settings.camera.marginRatio * 100))%")
+                        Text("\(Int((model.settings.camera.rectangleWidthRatio * 100).rounded()))%")
                             .font(Theme.Typography.mono)
                             .foregroundStyle(Theme.secondaryText)
                             .frame(width: 46, alignment: .trailing)
+                    }
+                    RowDivider()
+                    SettingRow("Rectangle aspect") {
+                        Picker("", selection: $model.settings.camera.rectangleAspect) {
+                            ForEach(CameraAspectRatio.allCases) { aspect in
+                                Text(LocalizedStringKey(aspect.displayName)).tag(aspect)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 180)
                     }
                 }
 

@@ -27,6 +27,10 @@ final class AppEnvironment {
     /// Finished coordinators kept alive only while their cursor pass runs, so a
     /// new take can start immediately after Stop.
     private var composers: [UUID: RecordingCoordinator] = [:]
+    /// Composition is deliberately serial and waits for an idle pipeline: a
+    /// cursor pass must never compete with a live take for encoder/GPU time.
+    private var pendingCompositions: [(RecordingArtifact, RecordingCoordinator)] = []
+    private var compositionWorker: Task<Void, Never>?
 
     var onStateChange: ((RecordingState) -> Void)?
     var onStatistics: ((RecordingStats) -> Void)?
@@ -49,12 +53,14 @@ final class AppEnvironment {
         guard coordinator == nil else { return }
         var configuration = settings.recordingConfiguration(for: source)
         configuration.output.directory = recordingsDirectory
+        // The app shell owns the countdown overlay, so the coordinator must not
+        // run a second invisible countdown on top of it.
+        configuration.countdownSeconds = 0
 
         let dependencies = RecordingDependencies(
             makeCapture: { ScreenCaptureBackend() },
             makeSink: { _, layout in AssetWriterSink(outputURL: layout.partialVideoURL) },
             makeCursorRecorder: { CursorTracker() },
-            makeCameraRecorder: { CameraFileRecorder() },
             makeMicrophone: { MicrophoneSource() },
             compositor: try? MetalCursorCompositor(),
             permissions: permissions,
@@ -103,6 +109,12 @@ final class AppEnvironment {
 
     private func handleStateChange(_ state: RecordingState) {
         FrameRecLog.write("state -> \(state)")
+        switch state {
+        case .preparing, .countingDown, .recording, .paused, .stopping, .finalizing:
+            BackgroundWorkGate.shared.setRecordingActive(true)
+        case .idle, .finished, .failed:
+            BackgroundWorkGate.shared.setRecordingActive(false)
+        }
         onStateChange?(state)
         guard case .finished(let artifact) = state else { return }
         // Hand the finished coordinator to the compositor before dropping it:
@@ -119,25 +131,36 @@ final class AppEnvironment {
     /// Composition runs after the file is safely closed, so the user can start
     /// another take while it works.
     func composeInBackground(artifact: RecordingArtifact, coordinator: RecordingCoordinator) {
-        let sessionID = artifact.sessionID
-        composers[sessionID] = coordinator
-        Task { [weak self] in
+        pendingCompositions.append((artifact, coordinator))
+        guard compositionWorker == nil else { return }
+        compositionWorker = Task { [weak self] in
+            await self?.drainCompositions()
+        }
+    }
+
+    private func drainCompositions() async {
+        while !pendingCompositions.isEmpty {
+            // Wait until no take is live. Starting a compose pass is the one
+            // thing that must never steal encoder headroom from a recording.
+            while coordinator != nil {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            let (artifact, coordinator) = pendingCompositions.removeFirst()
+            let sessionID = artifact.sessionID
+            composers[sessionID] = coordinator
             do {
-                let composed = try await coordinator.compose(artifact: artifact) { progress in
+                let composed = try await coordinator.compose(artifact: artifact) { [weak self] progress in
                     Task { @MainActor in self?.onCompositionProgress?(sessionID, progress) }
                 }
-                await MainActor.run {
-                    self?.composers[sessionID] = nil
-                    self?.onCompositionFinished?(composed)
-                }
+                composers[sessionID] = nil
+                onCompositionFinished?(composed)
             } catch {
                 FrameRecLog.write("composition failed: \(String(describing: error))")
-                await MainActor.run {
-                    self?.composers[sessionID] = nil
-                    self?.onWarning?("Cursor pass failed: \(error.localizedDescription)")
-                }
+                composers[sessionID] = nil
+                onWarning?("Cursor pass failed: \(error.localizedDescription)")
             }
         }
+        compositionWorker = nil
     }
 
     /// Re-runs composition for an old take from the history window.

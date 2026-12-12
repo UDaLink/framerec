@@ -48,7 +48,6 @@ Protocol seams live in `Contracts/Backends.swift`:
 | `FragmentReporting` | Report byte offsets at each fragment boundary |
 | `Compositor` | Burn a cursor track into a finished file |
 | `CursorTrackRecorder` | Sample the pointer off-screen |
-| `CameraRecorder` | Record the camera to its own file |
 | `PermissionService` | TCC status and requests |
 | `DeviceCatalog` | Enumerate microphones and cameras |
 | `MonotonicClock` | Testable time |
@@ -77,7 +76,7 @@ the only shared mutable state is already behind a lock.
 
 ### FrameRecPlatformMac — implementations
 
-- `ScreenCaptureBackend` — `SCStream`, BGRA-free 420v output, sRGB, `queueDepth = 3`,
+- `ScreenCaptureBackend` — `SCStream`, BGRA-free 420v output, sRGB, `queueDepth = 5`,
   `showsCursor = false` unless the user asks for burned-in pixels,
   `excludesCurrentProcessAudio = true` so FrameRec never records its own feedback sounds
 - `MicrophoneSource` — `AVAudioEngine` input node with `setVoiceProcessingEnabled(true)`
@@ -90,13 +89,16 @@ the only shared mutable state is already behind a lock.
   without copying pixels
 - `CursorTracker` — 120 Hz polling of `CGEvent(source: nil)?.location` plus
   `CGEventSource.buttonState`; no Accessibility permission required
-- `MetalSceneRenderer` / `MetalCursorCompositor` — three pipelines (textured quad,
+- `MetalSceneRenderer` / `MetalCursorCompositor` — two pipelines (textured quad,
   ring), premultiplied alpha, `AVAssetReader` → Metal → `AVAssetWriter`, audio passed
-  through untouched, camera pulled lazily by presentation timestamp and drawn as a
-  rounded picture-in-picture
+  through untouched
+- `FrameRecCamera` — `CameraPreviewSession` (AVCaptureSession, 30 fps, 720p / 1080p /
+  device maximum, disconnect and reconnect), `CameraWindowController` (a real
+  always-on-top `NSPanel` with full-screen, circle and rectangle layouts, drag and
+  corner resize), `CameraControlBar` (a separate `sharingType = .none` strip so it
+  never enters the recording)
 - `FrameRecExport` — GIF (12 fps, 720 px) and thumbnails
-- `SystemPermissionService`, `SystemDeviceCatalog`, `HotKeyCenter` (Carbon,
-  no Accessibility permission), `SettingsStore`, `LaunchAtLogin`
+- `SystemPermissionService`, `SystemDeviceCatalog`, `SettingsStore`, `LaunchAtLogin`
 
 ### FrameRecUI — cold paths only
 
@@ -139,7 +141,6 @@ recording.json                  manifest, written atomically
 <stem>.partial.mp4              the file being written
 <stem>.mp4                      the same file, renamed on a clean stop
 <stem>.cursortrack.jsonl        one JSON object per sample
-<stem>.camera.mov               camera take, timestamp-aligned
 <stem> (cursor).mp4             composed result
 raw/<stem>.mp4                  the cursor-free original, kept by default
 ```
@@ -177,23 +178,48 @@ size changes, and "export a version without the pointer" free instead of a re-re
 
 ## Camera
 
-The camera is recorded to a separate `.mov` rather than composited live. Live
-compositing would put a `CIContext` or a second Metal pass on the capture thread and
-make the take depend on camera frame pacing. Instead the compositor pulls camera
-frames by presentation timestamp while it walks the screen timeline, so alignment is
-exact even if the camera dropped frames.
+The camera is a real always-on-top window, not a layer composited after the fact.
+ScreenCaptureKit captures the display, so it captures the camera window in place:
+one encode, no second file, no timestamp matching, and no way for the overlay to
+drift from the screen.
+
+This trades a pipeline contract for a platform view. `CameraSettings` and
+`CameraGeometry` in Core own the vocabulary and the math (screen-relative sizes,
+circle and rectangle aspect, drag-resize clamping); `FrameRecCamera` owns the
+`AVCaptureSession`, the panel, and the control strip. A future platform provides its
+own window and its screen-capture API captures it — the engine never learns that a
+camera exists.
+
+A few constraints follow from "the window is the recording":
+
+- The camera panel is `sharingType = .readOnly` so ScreenCaptureKit sees it; the
+  control strip is `sharingType = .none` so it does not. This is also why the strip is
+  a separate panel rather than a subview.
+- Resize handles are drawn only outside a live take. They are window content, and
+  window content is captured; the crosshair cursor still marks the corners.
+- Full screen uses `.statusBar` plus an opaque black backing. `.screenSaver` looked
+  correct but starved the encoder: a 32 s take dropped 491 frames. The lower,
+  opaque panel dropped none.
+- A disconnected camera leaves a placeholder in the panel and keeps recording; the
+  preview session retries every two seconds and reattaches without user action.
+- Background cursor composition checks a process-wide gate once per frame. When a
+  take becomes active, the export blocks between frames, so a new recording never
+  competes with the previous take's GPU or encoder.
 
 ## Performance techniques worth knowing
 
 - Zero-copy retiming (`CMSampleBufferCreateCopyWithNewTiming`) instead of pixel copies
 - No B-frames: encoding latency stays at one frame, which is what keeps first-frame
   and pause response under the interactive budget
-- `queueDepth = 3`: enough to absorb a scheduling hiccup, small enough that a stalled
+- `queueDepth = 5`: enough to absorb a compositor hiccup, small enough that a stalled
   consumer cannot build a 300 MB backlog
 - File size cached for 500 ms: `AVAssetWriter` byte counts are expensive to query
 - HUD updates at 4 Hz and only touches three labels
-- HUD, countdown and region overlay all set `sharingType = .none`, so they are
-  excluded from the capture without a window-exclusion list
+- HUD, countdown, region overlay and the camera control strip all set
+  `sharingType = .none`, so they are excluded from the capture without a
+  window-exclusion list
+- Background composition is serialised and gated: no two exports run at once, and a
+  live take pauses the export between frames
 
 ## Testing
 
@@ -210,7 +236,7 @@ and never touches a screen.
 
 ## Extending to another platform
 
-Implement the ten protocols above, put them in `FrameRecPlatformWin`, and construct
+Implement the nine protocols above, put them in `FrameRecPlatformWin`, and construct
 `RecordingDependencies` with those factories. The engine, the manifest format, the
 recovery algorithm and the cursor track format are all platform-neutral by design.
 The only macOS-specific assumption left in Core is that a display identifier is a

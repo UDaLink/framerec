@@ -3,9 +3,11 @@
 **A screen recorder for macOS that treats the cursor as data, not pixels.**
 
 FrameRec records your screen natively — ScreenCaptureKit in, VideoToolbox out — and
-keeps everything a recorder usually throws away: the pointer path, a separate
-microphone track, a separate camera take. When you stop, you get a clean MP4
-immediately and a cursor-composited version seconds later, rendered on the GPU.
+keeps everything a recorder usually throws away: the pointer path and a separate
+microphone track. The camera is a real always-on-top window, captured in place by
+ScreenCaptureKit: what you arrange on screen is exactly what lands in the file, with
+no post-production composite. When you stop, you get a clean MP4 immediately and a
+cursor-composited version seconds later, rendered on the GPU.
 
 No Electron. No editor timeline. No account.
 
@@ -60,16 +62,21 @@ misses one, that is a bug.
   processing (noise suppression, AGC, echo cancellation) with an off switch
 - **Cursor**: recorded off-screen as a time-stamped track, composited later with
   Metal; optional click ripples
-- **Camera**: picture-in-picture recorded to its own `.mov`, aligned by timestamp
+- **Camera**: a live, always-on-top camera window captured in place — full screen,
+  corner circle, or a resizable rectangle; open or close it at any point during a
+  take, and change its layout, size, and aspect ratio live. Mirror, 2 pt white
+  border, and a soft shadow are on by default; the camera is off for normal
+  recordings unless you ask for it
 - **Overlay HUD**: duration, size, bitrate and dropped frames, off by default and
   excluded from the capture; turn it on in Settings → General
-- **No global shortcuts**: start, pause and stop live in the menu bar. FrameRec
-  never registers a chord, so it cannot swallow one another app owns
+- **No shortcuts at all**: start, pause and stop live in the menu bar, with no key
+  equivalents and no global hot keys. FrameRec cannot swallow a chord another app
+  owns
 - **Crash safety**: fragmented MP4 plus a manifest; interrupted takes are recovered
   and renamed on next launch
 - **Export**: MP4 and GIF (12 fps, 720 px wide), plus thumbnails in the history window
-- **History**: every take is a folder with its video, cursor track, camera file and
-  manifest — portable, greppable, yours
+- **History**: every take is a folder with its video, cursor track and manifest —
+  portable, greppable, yours
 
 ## Install
 
@@ -103,11 +110,24 @@ Requires macOS 14 (Sonoma) or newer and Xcode 16+.
 FrameRec lives in the menu bar. Click the record icon to start.
 
 - **Record → Display / Window** picks a target from the live list
-- **Record Region…** dims the screen and lets you drag; `Esc` cancels
+- **Record Camera → Full Screen / Corner Circle / Rectangle** places the real camera
+  window first, then starts a display recording. The camera window is captured as
+  part of the screen, so there is no second encode and no drift
+- **Camera Layout** changes the shape, size (12 / 18 / 25 % presets or a custom
+  percentage), and rectangle aspect (16:9, 4:3, 1:1, 9:16, 3:4, free) live, even
+  mid-take; the circle stays a circle and both window shapes can be dragged and
+  resized
+- **Open Camera / Close Camera** in the recording menu toggles the overlay without
+  interrupting the take. A small control strip (stop, pause, close, timer) floats
+  next to the camera and is excluded from the recording. Window-only recordings do
+  not support the camera overlay
+- **Record Region…** dims the screen and lets you drag; `Esc` cancels. The camera,
+  when opened during a region take, stays inside the selected region
 - If you enable the floating HUD (Settings → General) it shows live stats while
   recording and offers pause and stop; both are always in the menu
 - When you stop, `<name>.mp4` is final within a second. If the cursor track exists,
-  a background Metal pass writes `<name> (cursor).mp4` next to it
+  a background Metal pass writes `<name> (cursor).mp4` next to it. The export yields
+  to a live take, so starting another recording never competes with it
 
 Files land in `~/Movies/FrameRec/<timestamp>-<source>/`:
 
@@ -116,7 +136,6 @@ Files land in `~/Movies/FrameRec/<timestamp>-<source>/`:
 ├── recording.json          # manifest: config, stats, fragment offsets
 ├── 2026-12-12-1042-display.mp4        # share-ready file
 ├── 2026-12-12-1042-display.cursortrack.jsonl
-├── 2026-12-12-1042-display.camera.mov # only if the camera was on
 └── raw/                    # the cursor-free original, kept by default
 ```
 
@@ -139,7 +158,8 @@ FrameRecEngine ──────────┘              │
   timestamp folding, bitrate metering, manifest flushing, recovery scanning.
 - **FrameRecPlatformMac** — the macOS implementations: ScreenCaptureKit capture,
   AVAudioEngine microphone with voice processing, AVAssetWriter sink, Metal cursor
-  compositor, GIF export, permissions.
+  compositor, the live camera window (`FrameRecCamera` target), GIF export,
+  permissions.
 - **FrameRecUI** — design system plus SwiftUI settings, history and onboarding.
 
 Full detail, including the threading model and the recovery algorithm, is in
@@ -148,16 +168,18 @@ Full detail, including the threading model and the recovery algorithm, is in
 
 ### Adding a platform
 
-Implement nine protocols from `FrameRecCore/Contracts` — `CaptureBackend`,
+Implement the nine protocols from `FrameRecCore/Contracts` — `CaptureBackend`,
 `AudioFrameSource`, `MediaSink`, `Compositor`, `CursorTrackRecorder`,
-`CameraRecorder`, `PermissionService`, `DeviceCatalog`, `MonotonicClock` — and wire
-them in a `RecordingDependencies` value. The engine, the file format and the
-recovery code do not change. That is the whole point of the split.
+`PermissionService`, `DeviceCatalog`, `MonotonicClock` — and wire them in a
+`RecordingDependencies` value. The engine, the file format and the recovery code do
+not change. The live camera overlay is a platform view rather than a capture
+contract: a Windows backend would provide its own always-on-top camera window and
+the same ScreenCaptureKit-equivalent would capture it.
 
 ## Development
 
 ```sh
-make test     # 43 package tests + app smoke tests
+make test     # 51 package tests + app smoke tests
 make lint     # layering guards
 make bench    # performance budgets
 make dmg      # dist/FrameRec-x.y.z.dmg
@@ -169,7 +191,7 @@ make dmg      # dist/FrameRec-x.y.z.dmg
 
 ## Roadmap
 
-- [x] macOS v1 — capture, dual audio, cursor compositing, camera, history
+- [x] macOS v1 — capture, dual audio, cursor compositing, live camera, history
 - [ ] Windows backend (`FrameRecPlatformWin`) behind the same protocols
 - [ ] Timeline trimming and annotation on top of the engine
 - [ ] Sparkle updates, once there is a Developer ID in the loop

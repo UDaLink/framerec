@@ -3,8 +3,10 @@
 **一个把光标当作数据、而不是像素的 macOS 屏幕录制器。**
 
 FrameRec 用原生管线录屏——ScreenCaptureKit 采集，VideoToolbox 编码——并且保留
-普通录制器通常会丢掉的东西：指针轨迹、独立的麦克风音轨、独立的摄像头素材。
-你按下停止，干净的 MP4 立刻落盘；几秒后，一条 GPU 渲染的带光标版本随之出现。
+普通录制器通常会丢掉的东西：指针轨迹、独立的麦克风音轨。摄像头是一个真实的置顶
+窗口，由 ScreenCaptureKit 就地采进画面：你在屏幕上怎么摆，文件里就是什么样，没有
+录制后的二次合成。你按下停止，干净的 MP4 立刻落盘；几秒后，一条 GPU 渲染的带光标
+版本随之出现。
 
 没有 Electron，没有时间线编辑器，没有账号。
 
@@ -53,12 +55,15 @@ FrameRec 用原生管线录屏——ScreenCaptureKit 采集，VideoToolbox 编�
 - **视频**：默认 H.264 High，可选 HEVC（约省 35%）；三档码率
 - **音频**：系统声与麦克风分轨；麦克风语音处理（降噪 / 自动增益 / 回声消除）可关闭
 - **光标**：离屏记录为带时间戳的轨迹，事后 Metal 合成；可选点击涟漪
-- **摄像头**：画中画单独录成 `.mov`，按时间戳对齐
+- **摄像头**：真实的置顶摄像头窗口被就地采集——全屏、右下角圆形或可缩放的矩形；
+  录制中随时开关，布局、尺寸、比例实时可改。默认镜像、2pt 白描边、轻阴影；普通
+  录制默认不开摄像头
 - **HUD**：时长、体积、码率、丢帧——默认关闭、不进入录制画面，可在 设置 → 通用 打开
-- **不使用全局快捷键**：开始、暂停、停止都在菜单栏里，FrameRec 不注册任何组合键，不会抢走别的应用的快捷键
+- **完全不用快捷键**：开始、暂停、停止都在菜单栏里，没有菜单快捷键，也没有全局
+  热键，FrameRec 不会抢走别的应用的组合键
 - **崩溃安全**：分片 MP4 + manifest；中断的录制会在下次启动时恢复并改名
 - **导出**：MP4 与 GIF（12fps / 720px），历史窗口带缩略图
-- **历史**：每次录制是一个文件夹，含视频、光标轨迹、摄像头素材与 manifest
+- **历史**：每次录制是一个文件夹，含视频、光标轨迹与 manifest
 
 ## 安装
 
@@ -92,10 +97,19 @@ make run
 FrameRec 常驻菜单栏，点击录制图标开始。
 
 - **Record → Display / Window** 从实时列表里选目标
-- **Record Region…** 压暗屏幕，拖拽选择；`Esc` 取消
+- **录制摄像头 → 全屏 / 右下角圆形 / 矩形小窗** 先把真实摄像头窗口摆好，再开始
+  录制显示器。摄像头窗口作为屏幕的一部分被采集，没有第二次编码，也不会漂移
+- **摄像头布局** 可实时改形状、尺寸（12 / 18 / 25% 预设或自定义百分比）和矩形
+  比例（16:9、4:3、1:1、9:16、3:4、自由），录制中也能改；圆形始终是正圆，圆形和
+  矩形都能拖动、缩放
+- 录制菜单里的 **打开摄像头 / 关闭摄像头** 随时开关叠加层，不打断录制。摄像头旁
+  会浮出一条小控制条（停止、暂停、关闭、计时），它不进入录制画面。窗口录制不支持
+  摄像头叠加
+- **Record Region…** 压暗屏幕，拖拽选择；`Esc` 取消。选区录制中打开摄像头时，它
+  会待在选区内部右下角
 - 打开悬浮 HUD（设置 → 通用）后，录制中屏幕底部会显示实时数据，可暂停、停止；菜单里始终可以操作
 - 停止后 `<名称>.mp4` 一秒内定稿；若存在光标轨迹，后台 Metal 会写出
-  `<名称> (cursor).mp4`
+  `<名称> (cursor).mp4`。后台合成会让位给新的录制，不会和新 take 抢编码
 
 文件位于 `~/Movies/FrameRec/<时间戳>-<来源>/`：
 
@@ -104,7 +118,6 @@ FrameRec 常驻菜单栏，点击录制图标开始。
 ├── recording.json          # manifest：配置、统计、分片偏移
 ├── 2026-12-12-1042-display.mp4        # 可直接分享
 ├── 2026-12-12-1042-display.cursortrack.jsonl
-├── 2026-12-12-1042-display.camera.mov # 仅在开启摄像头时
 └── raw/                    # 无光标的原始文件，默认保留
 ```
 
@@ -124,7 +137,8 @@ FrameRecEngine ──────────┘              │
 - **FrameRecEngine** — 编排：会话目录、帧泵、暂停感知的时间戳折叠、码率统计、
   manifest 刷写、崩溃恢复扫描。
 - **FrameRecPlatformMac** — macOS 实现：ScreenCaptureKit 采集、带语音处理的
-  AVAudioEngine 麦克风、AVAssetWriter 落盘、Metal 光标合成、GIF 导出、Carbon 热键、权限。
+  AVAudioEngine 麦克风、AVAssetWriter 落盘、Metal 光标合成、实时摄像头窗口
+  （`FrameRecCamera` target）、GIF 导出、权限。
 - **FrameRecUI** — 设计系统，以及 SwiftUI 的设置、历史与引导。
 
 线程模型与恢复算法的细节见 [docs/architecture.md](docs/architecture.md)，决策记录见
@@ -133,14 +147,15 @@ FrameRecEngine ──────────┘              │
 ### 增加一个平台
 
 实现 `FrameRecCore/Contracts` 里的九个协议——`CaptureBackend`、`AudioFrameSource`、
-`MediaSink`、`Compositor`、`CursorTrackRecorder`、`CameraRecorder`、
-`PermissionService`、`DeviceCatalog`、`MonotonicClock`——再装进一个
-`RecordingDependencies`。引擎、文件格式、恢复逻辑都不用动。这正是分层的意义。
+`MediaSink`、`Compositor`、`CursorTrackRecorder`、`PermissionService`、
+`DeviceCatalog`、`MonotonicClock`——再装进一个 `RecordingDependencies`。引擎、
+文件格式、恢复逻辑都不用动。实时摄像头是平台视图而不是采集协议：Windows 后端
+只需要提供自己的置顶摄像头窗口，再让对应的屏幕采集 API 把它采进去。
 
 ## 开发
 
 ```sh
-make test     # 43 个包测试 + App 冒烟测试
+make test     # 51 个包测试 + App 冒烟测试
 make lint     # 分层守卫
 make bench    # 性能预算
 make dmg      # dist/FrameRec-x.y.z.dmg

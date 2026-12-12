@@ -33,6 +33,6 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>FrameRec records your microphone as a separate audio track so you can keep commentary and system sound independent.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>FrameRec records your camera to a separate file so it can be composited over the screen recording as a picture-in-picture.</string>
+	<string>FrameRec shows your camera in a floating window while you record, so it appears in the recording exactly as you arrange it.</string>
 </dict>
 </plist>
