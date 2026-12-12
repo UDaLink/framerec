@@ -1,0 +1,39 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Icon?
+
+# Xcode — the project file is generated, never committed
+FrameRec.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# Signing & provisioning
+*.provisionprofile
+*.p12
+*.cer
+*.mobileprovision
+ExportOptions.plist
+
+# Local output
+dist/
+*.dmg
+*.app
+recordings/
+benchmark-results/
+*.xcresult/
+
+# Editors
+.vscode/
+.idea/
+*.swp

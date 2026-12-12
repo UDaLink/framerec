@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build, test, lint
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Architectural guards
+        run: ./Scripts/check-core-purity.sh
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Package tests
+        run: |
+          set -e
+          for p in FrameRecCore FrameRecEngine FrameRecPlatformMac FrameRecUI; do
+            echo "::group::$p"
+            swift test --package-path "Packages/$p"
+            echo "::endgroup::"
+          done
+
+      - name: Build app
+        run: |
+          xcodebuild -project FrameRec.xcodeproj -scheme FrameRec -configuration Debug \
+            -derivedDataPath .build/xcode \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: App tests
+        run: |
+          xcodebuild -project FrameRec.xcodeproj -scheme FrameRec -configuration Debug \
+            -derivedDataPath .build/xcode \
+            CODE_SIGNING_ALLOWED=NO test
+
+  benchmarks:
+    name: Micro-benchmarks
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run
+        run: swift run --package-path Benchmarks -c release FrameRecBench

@@ -1,0 +1,104 @@
+name: FrameRec
+
+options:
+  bundleIdPrefix: io.github.udalink
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  minimumXcodeGenVersion: "2.38.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_HARDENED_RUNTIME: YES
+    DEAD_CODE_STRIPPING: YES
+    CLANG_ENABLE_MODULES: YES
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+    # Optimisation is on in Debug for the capture and render targets only; the
+    # app itself stays at -Onone so breakpoints behave.
+    SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+
+packages:
+  FrameRecCore:
+    path: Packages/FrameRecCore
+  FrameRecEngine:
+    path: Packages/FrameRecEngine
+  FrameRecPlatformMac:
+    path: Packages/FrameRecPlatformMac
+  FrameRecUI:
+    path: Packages/FrameRecUI
+
+targets:
+  FrameRec:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/FrameRecMac/Sources
+      - path: Apps/FrameRecMac/Resources/Assets.xcassets
+        buildPhase: resources
+      - path: Apps/FrameRecMac/Resources/Localizable.xcstrings
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: FrameRec
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.udalink.FrameRec
+        INFOPLIST_FILE: Apps/FrameRecMac/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/FrameRecMac/Resources/FrameRec.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - package: FrameRecCore
+        product: FrameRecCore
+      - package: FrameRecEngine
+        product: FrameRecEngine
+      - package: FrameRecPlatformMac
+        product: FrameRecCapture
+      - package: FrameRecPlatformMac
+        product: FrameRecAudio
+      - package: FrameRecPlatformMac
+        product: FrameRecEncoder
+      - package: FrameRecPlatformMac
+        product: FrameRecRender
+      - package: FrameRecPlatformMac
+        product: FrameRecSystem
+      - package: FrameRecUI
+        product: FrameRecFeatures
+      - package: FrameRecUI
+        product: FrameRecDesignSystem
+
+  FrameRecTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Apps/FrameRecMac/Tests
+    dependencies:
+      - target: FrameRec
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.udalink.FrameRecTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FrameRec.app/Contents/MacOS/FrameRec"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  FrameRec:
+    build:
+      targets:
+        FrameRec: all
+        FrameRecTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - FrameRecTests
+    profile:
+      config: Release
+    archive:
+      config: Release

@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    name: Archive, sign, notarise, publish
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # Optional. When all three are present the DMG is notarised and stapled;
+      # otherwise Scripts/make-dmg.sh falls back to ad-hoc signing.
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      TEAM_ID: ${{ secrets.TEAM_ID }}
+      NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+      SIGN_IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Archive
+        run: |
+          xcodebuild -project FrameRec.xcodeproj -scheme FrameRec -configuration Release \
+            -derivedDataPath .build/xcode \
+            -archivePath .build/xcode/FrameRec.xcarchive \
+            CODE_SIGNING_ALLOWED=NO archive
+
+      - name: Build DMG
+        run: ./Scripts/make-dmg.sh .build/xcode/FrameRec.xcarchive
+
+      - name: Checksums
+        run: |
+          cd dist
+          shasum -a 256 *.dmg > checksums.txt
+          cat checksums.txt
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.dmg
+            dist/checksums.txt
+          generate_release_notes: true
+          draft: true

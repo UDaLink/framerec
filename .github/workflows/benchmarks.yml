@@ -1,0 +1,22 @@
+name: Benchmarks
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Mondays, 03:00 UTC — catches slow regressions weekly
+  workflow_dispatch:
+
+jobs:
+  bench:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Micro-benchmarks
+        run: swift run --package-path Benchmarks -c release FrameRecBench | tee benchmark-results.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: benchmark-results.txt
+          retention-days: 90
