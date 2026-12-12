@@ -47,8 +47,12 @@ lint:
 	@echo "lint: ok"
 
 archive:
+	# Signing happens in Scripts/make-dmg.sh, which picks a Developer ID when one
+	# exists and falls back to ad-hoc. Archiving unsigned keeps contributors
+	# without an Apple account on the same path as CI.
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Release \
-		-derivedDataPath $(DERIVED) -archivePath $(DERIVED)/FrameRec.xcarchive archive
+		-derivedDataPath $(DERIVED) -archivePath $(DERIVED)/FrameRec.xcarchive \
+		CODE_SIGNING_ALLOWED=NO archive
 
 dmg: archive
 	./Scripts/make-dmg.sh
