@@ -12,7 +12,10 @@ public enum ScreenContentCatalog {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let mainID = CGMainDisplayID()
         return content.displays.map { display in
-            DisplayDescriptor(
+            // `SCDisplay.width/height` are points; the menu and the settings
+            // summary advertise what lands in the file, so multiply up here.
+            let scale = displayScale(for: display.displayID)
+            return DisplayDescriptor(
                 id: DisplayIdentifier(rawValue: display.displayID),
                 frame: PixelRect(
                     x: Double(display.frame.origin.x),
@@ -20,8 +23,11 @@ public enum ScreenContentCatalog {
                     width: Int(display.width),
                     height: Int(display.height)
                 ),
-                scaleFactor: displayScale(for: display.displayID),
-                pixelSize: PixelSize(width: display.width, height: display.height),
+                scaleFactor: scale,
+                pixelSize: PixelSize(
+                    width: Int((Double(display.width) * scale).rounded()),
+                    height: Int((Double(display.height) * scale).rounded())
+                ),
                 isMain: display.displayID == mainID,
                 localizedName: displayName(for: display.displayID)
             )
@@ -112,6 +118,12 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
     private var videoHandler: ((VideoFrame) -> Void)?
     private var audioHandler: ((AudioFrame) -> Void)?
     private var sequence: UInt64 = 0
+    private var cadenceTimer: DispatchSourceTimer?
+    private var lastSampleBuffer: CMSampleBuffer?
+    private var lastRealFrameAt: CFTimeInterval = 0
+    private var lastPixelSize: PixelSize = .zero
+    private var lastEmitTime: CMTime = .invalid
+    private var emitInterval: Double = 1.0 / 60.0
 
     private let videoQueue = DispatchQueue(label: "app.framerec.capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "app.framerec.capture.audio", qos: .userInitiated)
@@ -150,7 +162,10 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
                 displayName: display.displayID == CGMainDisplayID() ? "Main Display" : "Display \(display.displayID)"
             )
             contentOrigin = PixelPoint(x: Double(display.frame.origin.x), y: Double(display.frame.origin.y))
-            explicitPixelSize = PixelSize(width: display.width, height: display.height)
+            // `SCDisplay.width` is in points. Recording at that number would
+            // capture a Retina display at half its linear resolution, so the
+            // pixel size is derived after the switch from contentRect × scale.
+            explicitPixelSize = nil
 
         case .window(let identifier):
             guard let window = content.windows.first(where: { $0.windowID == identifier.rawValue }) else {
@@ -195,6 +210,25 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
             pixelSize = selection.pixelSize
         }
 
+        // A display cannot deliver more frames than it refreshes. Asking for
+        // 120 fps on a 60 Hz panel used to fill the writer with frames it could
+        // not encode, ending in an unreadable file; clamp to what the hardware
+        // can actually produce and say so.
+        let displayID: CGDirectDisplayID? = {
+            switch configuration.source {
+            case .display(let id): return id.rawValue
+            case .region(let selection): return selection.display.rawValue
+            case .window: return nil
+            }
+        }()
+        let refreshRate = displayID.flatMap { CGDisplayCopyDisplayMode($0)?.refreshRate } ?? 0
+        var effectiveFrameRate = configuration.video.frameRate
+        var frameRateWasClamped = false
+        if refreshRate > 1, effectiveFrameRate.value > refreshRate + 0.5 {
+            effectiveFrameRate = FrameRate(numerator: Int32(refreshRate.rounded()), denominator: 1)
+            frameRateWasClamped = true
+        }
+
         let streamConfig = SCStreamConfiguration()
         streamConfig.width = max(2, pixelSize.width)
         streamConfig.height = max(2, pixelSize.height)
@@ -202,7 +236,7 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
         streamConfig.colorSpaceName = CGColorSpace.sRGB
         streamConfig.minimumFrameInterval = CMTime(
             value: 1,
-            timescale: CMTimeScale(max(1, configuration.video.frameRate.numerator))
+            timescale: CMTimeScale(max(1, effectiveFrameRate.numerator))
         )
         streamConfig.queueDepth = 3
         streamConfig.showsCursor = configuration.video.burnsCursorIntoPixels
@@ -223,13 +257,14 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
         }
 
         self.streamConfiguration = streamConfig
+        self.emitInterval = 1 / max(1, effectiveFrameRate.value)
 
         return CapturePreparation(
             sourceDescription: description,
             pixelSize: pixelSize,
             scaleFactor: scale,
-            frameRate: configuration.video.frameRate,
-            frameRateWasClamped: false,
+            frameRate: effectiveFrameRate,
+            frameRateWasClamped: frameRateWasClamped,
             recordedContentOrigin: contentOrigin
         )
     }
@@ -264,6 +299,59 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
             }
         }
         isRunning = true
+        startCadenceTimer()
+    }
+
+    /// ScreenCaptureKit only delivers frames when pixels change; a static
+    /// desktop arrives as ~1 Hz "idle" notifications. Written straight through,
+    /// that produces a 1 fps file that is painful to seek and useless in an
+    /// editor. Re-emitting the last frame on a timer keeps the stream constant
+    /// rate, which is what every downstream stage assumes.
+    private func startCadenceTimer() {
+        cadenceTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: videoQueue)
+        timer.schedule(
+            deadline: .now() + emitInterval,
+            repeating: emitInterval,
+            leeway: .milliseconds(2)
+        )
+        timer.setEventHandler { [weak self] in self?.emitHeartbeat() }
+        timer.resume()
+        cadenceTimer = timer
+    }
+
+    private func emitHeartbeat() {
+        guard isRunning, let handler = videoHandler, let sample = lastSampleBuffer else { return }
+        // Only fill a gap: a live frame already arrived this interval. Emitting
+        // a duplicate on top of real frames pushed the track past real time —
+        // a 103 s take carried 114 s of video, drifting out of sync with audio.
+        let sinceRealFrame = CACurrentMediaTime() - lastRealFrameAt
+        guard sinceRealFrame >= emitInterval * 1.2 else { return }
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        if lastEmitTime.isValid, CMTimeSubtract(now, lastEmitTime).seconds < emitInterval * 0.9 {
+            return
+        }
+        emit(sample, size: lastPixelSize, at: now, duplicate: true, handler: handler)
+    }
+
+    private func emit(
+        _ sample: CMSampleBuffer,
+        size: PixelSize,
+        at pts: CMTime,
+        duplicate: Bool,
+        handler: (VideoFrame) -> Void
+    ) {
+        sequence &+= 1
+        lastEmitTime = pts
+        handler(
+            VideoFrame(
+                timing: FrameTimestamp(seconds: CMTimeGetSeconds(pts)),
+                size: size,
+                sequence: sequence,
+                buffer: OpaqueSampleBuffer(sample),
+                isDuplicate: duplicate
+            )
+        )
     }
 
     public func update(frameRate: FrameRate) {
@@ -283,6 +371,8 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
             return
         }
         isRunning = false
+        cadenceTimer?.cancel()
+        cadenceTimer = nil
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             stream.stopCapture { _ in
                 continuation.resume()
@@ -291,6 +381,9 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
         self.stream = nil
         videoHandler = nil
         audioHandler = nil
+        lastSampleBuffer = nil
+        lastRealFrameAt = 0
+        lastEmitTime = .invalid
     }
 
     // MARK: - Output
@@ -307,20 +400,15 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
         guard status == .complete else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
-        sequence &+= 1
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let size = PixelSize(
             width: CVPixelBufferGetWidth(pixelBuffer),
             height: CVPixelBufferGetHeight(pixelBuffer)
         )
-        handler(
-            VideoFrame(
-                timing: FrameTimestamp(seconds: CMTimeGetSeconds(pts)),
-                size: size,
-                sequence: sequence,
-                buffer: OpaqueSampleBuffer(sampleBuffer)
-            )
-        )
+        lastSampleBuffer = sampleBuffer
+        lastPixelSize = size
+        lastRealFrameAt = CACurrentMediaTime()
+        emit(sampleBuffer, size: size, at: pts, duplicate: false, handler: handler)
     }
 
     private func handleAudio(_ sampleBuffer: CMSampleBuffer) {

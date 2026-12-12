@@ -14,6 +14,9 @@ final class RegionSelectionOverlay {
     private var isFinished = false
 
     func present(onComplete: @escaping (RegionSelection?) -> Void) {
+        // A second ⇧⌘4 while the overlay is up used to stack another full-screen
+        // window on top and leave the first one orphaned.
+        guard windows.isEmpty else { return }
         self.onComplete = onComplete
         self.isFinished = false
 
@@ -42,7 +45,15 @@ final class RegionSelectionOverlay {
             windows.append(window)
             window.makeKeyAndOrderFront(nil)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        // A menu bar app is not frontmost just because a borderless window is
+        // ordered in: without an explicit activation the drag goes to whatever
+        // app is in front and the overlay looks dead.
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
         windows.first?.makeKey()
     }
 
@@ -69,6 +80,10 @@ private final class SelectionView: NSView {
     private var current: NSPoint?
 
     override var acceptsFirstResponder: Bool { true }
+
+    // Without this the first click only activates the app: the drag starts with
+    // no mouseDown, so the selection never begins and the overlay looks dead.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var selectionRect: NSRect? {
         guard let anchor, let current else { return nil }

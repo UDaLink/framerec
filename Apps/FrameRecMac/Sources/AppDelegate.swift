@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 import FrameRecCore
 import FrameRecEngine
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var historyWindow: NSWindow?
     private var onboardingWindow: NSWindow?
     private var isStarting = false
+    private var localShortcutMonitor: Any?
 
     // MARK: - Lifecycle
 
@@ -34,6 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let recovered = environment.recoverInterruptedSessions()
         if recovered > 0 {
             NSLog("[FrameRec] Recovered %d interrupted recording(s)", recovered)
+        }
+
+        // ScreenCaptureKit is the authority on whether capture will work; the
+        // CoreGraphics preflight disagrees on recent macOS versions. Probing once
+        // at launch keeps the source menu and the start guard honest.
+        Task { [weak self] in
+            _ = await self?.environment.permissions.verifyScreenRecordingAccess()
         }
 
         if !environment.settings.hasCompletedOnboarding {
@@ -154,21 +163,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let bindings = environment.settings.hotKeys
         guard bindings.enabled else { return }
 
-        center.register(bindings.recordToggle) { [weak self] in
-            Task { @MainActor in self?.toggleRecording() }
+        func register(_ spec: HotKeySpec, _ action: @escaping () -> Void) {
+            let registered = center.register(spec) {
+                Task { @MainActor in action() }
+            }
+            FrameRecLog.write("hot key \(spec.displayString) registered=\(registered)")
         }
-        center.register(bindings.pauseResume) { [weak self] in
-            Task { @MainActor in self?.togglePause() }
-        }
-        center.register(bindings.cancelRecording) { [weak self] in
+        register(bindings.recordToggle) { [weak self] in self?.toggleRecording() }
+        register(bindings.pauseResume) { [weak self] in self?.togglePause() }
+        register(bindings.cancelRecording) { [weak self] in
+            guard let self else { return }
             Task { @MainActor in
-                guard let self else { return }
                 await self.environment.cancel()
                 self.hud.hide()
             }
         }
-        center.register(bindings.regionCapture) { [weak self] in
-            Task { @MainActor in self?.selectRegion() }
+        register(bindings.regionCapture) { [weak self] in self?.selectRegion() }
+        installLocalShortcutMonitor()
+    }
+
+    /// Carbon hot keys do not fire while FrameRec itself is the active
+    /// application — which happens right after clicking the menu bar item.
+    /// A local monitor keeps the same chords working in that state.
+    private func installLocalShortcutMonitor() {
+        guard localShortcutMonitor == nil else { return }
+        localShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            let code = UInt32(event.keyCode)
+            let bindings = self.environment.settings.hotKeys
+            func carbon(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+                var value: UInt32 = 0
+                if flags.contains(.command) { value |= UInt32(cmdKey) }
+                if flags.contains(.shift) { value |= UInt32(shiftKey) }
+                if flags.contains(.option) { value |= UInt32(optionKey) }
+                if flags.contains(.control) { value |= UInt32(controlKey) }
+                return value
+            }
+            let spec = HotKeySpec(keyCode: code, modifiers: carbon(flags))
+            guard bindings.enabled else { return event }
+            if spec == bindings.recordToggle {
+                self.toggleRecording()
+                return nil
+            }
+            if spec == bindings.pauseResume {
+                self.togglePause()
+                return nil
+            }
+            if spec == bindings.cancelRecording {
+                Task { @MainActor in
+                    await self.environment.cancel()
+                    self.hud.hide()
+                }
+                return nil
+            }
+            if spec == bindings.regionCapture {
+                self.selectRegion()
+                return nil
+            }
+            return event
         }
     }
 
@@ -208,11 +261,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { isStarting = false }
 
             if environment.permissions.status(of: .screenRecording) != .granted {
-                let result = await environment.permissions.request(.screenRecording)
-                guard result == .granted else {
+                _ = await environment.permissions.request(.screenRecording)
+                // macOS shows its own consent prompt; the user needs a moment to
+                // answer it. Poll briefly instead of slapping a second dialog on
+                // top of the system one.
+                if !(await waitForScreenRecordingGrant(within: 6)) {
+                    // If macOS is showing its own consent dialog, stay quiet: two
+                    // stacked explanations is worse than one native one.
+                    guard !environment.permissions.screenRecordingPromptIsShowing else { return }
                     presentScreenRecordingHelp()
                     return
                 }
+            }
+
+            // Audio and camera consent is per-device on macOS and is the only
+            // way to break the "notDetermined" deadlock: the engine refuses to
+            // start without it, and nothing else would ever ask.
+            let settings = environment.settings
+            if settings.audio.capturesMicrophone,
+               environment.permissions.status(of: .microphone) == .notDetermined {
+                _ = await environment.permissions.request(.microphone)
+            }
+            if settings.camera.enabled,
+               environment.permissions.status(of: .camera) == .notDetermined {
+                _ = await environment.permissions.request(.camera)
             }
 
             let seconds = environment.settings.countdownSeconds
@@ -223,10 +295,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try await environment.start(source: source)
                 if environment.settings.playsFeedbackSounds { Sound.start() }
+                returnFocusToPreviousApp()
             } catch {
                 let message = (error as? FrameRecError)?.localizedDescription ?? error.localizedDescription
-                if let recError = error as? FrameRecError, recError.isPermissionIssue {
-                    presentScreenRecordingHelp()
+                if case .permissionDenied(let kind) = (error as? FrameRecError ?? .captureFailed(error.localizedDescription)) {
+                    presentPermissionHelp(for: kind)
                 } else {
                     Alerts.error(message, title: L("Could not start recording"))
                 }
@@ -237,15 +310,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func stopRecording() {
         // The .finished state handler owns the HUD and the sound; stop() only has
         // to close the file.
-        Task { _ = await environment.stop() }
+        Task {
+            _ = await environment.stop()
+            returnFocusToPreviousApp()
+        }
+    }
+
+    /// Clicking the menu bar item makes FrameRec the active application, and an
+    /// active application never receives its own Carbon hot keys. Handing focus
+    /// back after a menu-driven start or stop keeps ⌘⇧R working, and is what the
+    /// user wants anyway: they are about to work in another app.
+    private func returnFocusToPreviousApp() {
+        let hasVisibleWindow = [settingsWindow, historyWindow, onboardingWindow]
+            .compactMap { $0 }
+            .contains { $0.isVisible }
+        guard !hasVisibleWindow else { return }
+        // hide() puts FrameRec into the hidden state, and a hidden application
+        // stops receiving its own Carbon hot keys — which silently killed the
+        // stop shortcut right after a menu-driven start. Deactivating hands the
+        // keyboard back without going hidden.
+        NSApp.deactivate()
+    }
+
+    /// One explanation per permission: pointing someone at Screen Recording
+    /// when the microphone was refused sends them on a pointless hunt.
+    private func presentPermissionHelp(for kind: PermissionKind) {
+        switch kind {
+        case .screenRecording:
+            presentScreenRecordingHelp()
+        case .microphone, .camera, .accessibility:
+            let name: String
+            switch kind {
+            case .microphone: name = L("Microphone")
+            case .camera: name = L("Camera")
+            default: name = L("Accessibility")
+            }
+            let wantsSettings = Alerts.confirm(
+                String(format: L("Turn on %@ for FrameRec in System Settings → Privacy & Security, then try again."), name),
+                title: String(format: L("%@ permission needed"), name),
+                primary: L("Open System Settings"),
+                secondary: "Later"
+            )
+            if wantsSettings { environment.permissions.openSystemSettings(for: kind) }
+        }
     }
 
     private func presentScreenRecordingHelp() {
-        environment.permissions.openSystemSettings(for: .screenRecording)
-        Alerts.info(
-            L("Enable FrameRec under Privacy & Security → Screen Recording, then quit and reopen FrameRec. macOS applies the change only to a fresh launch of the app."),
-            title: L("Screen Recording permission needed")
+        // Offer the shortcut instead of yanking the user into System Settings
+        // unprompted — and never stack this on top of the system's own prompt.
+        let wantsSettings = Alerts.confirm(
+            L("Turn on FrameRec in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen FrameRec. macOS only applies the change to a fresh launch of the app."),
+            title: L("Screen Recording permission needed"),
+            primary: L("Open System Settings"),
+            secondary: "Later"
         )
+        if wantsSettings {
+            environment.permissions.openSystemSettings(for: .screenRecording)
+        }
+    }
+
+    /// macOS delivers the grant asynchronously once the user answers its prompt,
+    /// so give it a short window before declaring the attempt failed.
+    private func waitForScreenRecordingGrant(within seconds: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if environment.permissions.status(of: .screenRecording) == .granted { return true }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return environment.permissions.status(of: .screenRecording) == .granted
     }
 
     private func selectRegion() {

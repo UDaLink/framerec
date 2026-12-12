@@ -125,7 +125,10 @@ public struct AudioSettings: Hashable, Sendable, Codable {
         capturesSystemAudio: Bool = true,
         capturesMicrophone: Bool = false,
         microphoneDeviceUID: String? = nil,
-        voiceProcessingEnabled: Bool = true,
+        // Off by default: macOS 27's voice-processing unit exposes a spatial
+        // multichannel layout that faults after ~1 minute in this configuration.
+        // The raw device is stable; the toggle stays for users who want AEC.
+        voiceProcessingEnabled: Bool = false,
         systemAudioGain: Float = 1.0,
         microphoneGain: Float = 1.0,
         sampleRate: Int = 48_000

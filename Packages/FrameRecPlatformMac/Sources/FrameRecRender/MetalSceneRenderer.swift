@@ -63,26 +63,42 @@ final class MetalSceneRenderer {
         cursor: CursorRenderState?,
         cursorSize: CGSize,
         camera: CVPixelBuffer?,
-        cameraRect: CGRect
+        cameraRect: CGRect,
+        cornerRadiusRatio: CGFloat
     ) -> Bool {
-        guard let textureCache else { return false }
+        guard let textureCache else {
+            NSLog("[FrameRec] renderer has no texture cache")
+            return false
+        }
         let width = CVPixelBufferGetWidth(output)
         let height = CVPixelBufferGetHeight(output)
-        guard width > 0, height > 0 else { return false }
+        guard width > 0, height > 0 else {
+            NSLog("[FrameRec] renderer got an empty output buffer")
+            return false
+        }
 
         var baseTextureRef: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(
             nil, textureCache, base, nil, .bgra8Unorm, width, height, 0, &baseTextureRef
         )
-        guard let baseTextureRef, let baseTexture = CVMetalTextureGetTexture(baseTextureRef) else { return false }
+        guard let baseTextureRef, let baseTexture = CVMetalTextureGetTexture(baseTextureRef) else {
+            NSLog("[FrameRec] could not wrap the source frame as a texture")
+            return false
+        }
 
         var outputTextureRef: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(
             nil, textureCache, output, nil, .bgra8Unorm, width, height, 0, &outputTextureRef
         )
-        guard let outputTextureRef, let outputTexture = CVMetalTextureGetTexture(outputTextureRef) else { return false }
+        guard let outputTextureRef, let outputTexture = CVMetalTextureGetTexture(outputTextureRef) else {
+            NSLog("[FrameRec] could not wrap the output buffer as a texture")
+            return false
+        }
 
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            NSLog("[FrameRec] could not allocate a command buffer")
+            return false
+        }
 
         let passDescriptor = MTLRenderPassDescriptor()
         passDescriptor.colorAttachments[0].texture = outputTexture
@@ -90,7 +106,10 @@ final class MetalSceneRenderer {
         passDescriptor.colorAttachments[0].storeAction = .store
         passDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else { return false }
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else {
+            NSLog("[FrameRec] could not create a render encoder")
+            return false
+        }
 
         var viewportUniforms = QuadUniforms(
             rect: SIMD4<Float>(0, 0, Float(width), Float(height)),
@@ -100,12 +119,24 @@ final class MetalSceneRenderer {
         )
         drawQuad(encoder: encoder, pipeline: basePipeline, texture: baseTexture, uniforms: &viewportUniforms)
 
+        // The texture must be created at the buffer's own resolution; asking for
+        // the on-screen bubble size makes CVMetalTextureCache reject the image,
+        // which is why the camera bubble used to be missing from every export.
         if let camera,
-           let cameraTexture = texture(from: camera, cache: textureCache, width: Int(cameraRect.width), height: Int(cameraRect.height)) {
+           let cameraTexture = texture(
+               from: camera,
+               cache: textureCache,
+               width: CVPixelBufferGetWidth(camera),
+               height: CVPixelBufferGetHeight(camera)
+           ) {
+            // The corner radius is clamped by the shorter side; feeding half the
+            // width into the shader turned the bubble into an ellipse whenever
+            // the rect was wider than it was tall.
+            let cornerRadius = Float(min(cameraRect.width, cameraRect.height) * cornerRadiusRatio)
             var cameraUniforms = QuadUniforms(
                 rect: SIMD4<Float>(Float(cameraRect.origin.x), Float(cameraRect.origin.y), Float(cameraRect.width), Float(cameraRect.height)),
                 color: SIMD4<Float>(1, 1, 1, 1),
-                params: SIMD4<Float>(Float(cameraRect.width / 2), 1, 0, 0),
+                params: SIMD4<Float>(cornerRadius, 1, 0, 0),
                 viewport: SIMD4<Float>(Float(width), Float(height), 0, 0)
             )
             drawQuad(encoder: encoder, pipeline: spritePipeline, texture: cameraTexture, uniforms: &cameraUniforms)
@@ -148,7 +179,14 @@ final class MetalSceneRenderer {
         encoder.endEncoding()
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
-        return commandBuffer.status == .completed
+        // Textures are transient; drop them with the frame so a long take does
+        // not keep every decoded frame alive on the GPU.
+        CVMetalTextureCacheFlush(textureCache, 0)
+        if commandBuffer.status != .completed {
+            NSLog("[FrameRec] GPU frame failed: %@", String(describing: commandBuffer.error))
+            return false
+        }
+        return true
     }
 
     // MARK: - Helpers

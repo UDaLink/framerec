@@ -159,6 +159,10 @@ public struct CompositionRequest: Sendable {
     public var sourceURL: URL
     public var cursorTrackURL: URL?
     public var cameraURL: URL?
+    /// How far into its own timeline the camera already was when the screen
+    /// recording started. The bubble is shifted by this much so both tracks
+    /// describe the same instant.
+    public var cameraStartOffset: FrameTimestamp
     public var outputURL: URL
     public var cursor: CursorSettings
     public var camera: CameraSettings
@@ -169,6 +173,7 @@ public struct CompositionRequest: Sendable {
         sourceURL: URL,
         cursorTrackURL: URL?,
         cameraURL: URL?,
+        cameraStartOffset: FrameTimestamp = .zero,
         outputURL: URL,
         cursor: CursorSettings,
         camera: CameraSettings,
@@ -178,6 +183,7 @@ public struct CompositionRequest: Sendable {
         self.sourceURL = sourceURL
         self.cursorTrackURL = cursorTrackURL
         self.cameraURL = cameraURL
+        self.cameraStartOffset = cameraStartOffset
         self.outputURL = outputURL
         self.cursor = cursor
         self.camera = camera
@@ -268,6 +274,24 @@ public protocol PermissionService: AnyObject {
     /// binary changed. Surfaced as a one-time prompt rather than a silent black
     /// frame, which is the classic screen-recorder support ticket.
     func requiresRestartToApplyScreenRecording() -> Bool
+    /// True while a system consent prompt from the last screen-recording request
+    /// is still on screen. Callers use it to stay quiet instead of stacking their
+    /// own explanation on top of the system one.
+    var screenRecordingPromptIsShowing: Bool { get }
+    /// Re-derives the screen-recording answer from the component that actually
+    /// captures (ScreenCaptureKit), without showing any UI. `status` can then
+    /// report the verified value for the rest of the process lifetime.
+    @discardableResult
+    func verifyScreenRecordingAccess() async -> Bool
+}
+
+extension PermissionService {
+    public var screenRecordingPromptIsShowing: Bool { false }
+
+    @discardableResult
+    public func verifyScreenRecordingAccess() async -> Bool {
+        status(of: .screenRecording).isUsable
+    }
 }
 
 /// Live device enumeration, so the settings UI never hard-codes hardware names.

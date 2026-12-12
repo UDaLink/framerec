@@ -27,10 +27,10 @@ public struct HotKeySpec: Codable, Hashable, Sendable {
         self.init(keyCode: UInt32(keyCode), modifiers: carbon)
     }
 
-    public static let recordToggle = HotKeySpec(keyCode: UInt16(kVK_ANSI_R), command: true, shift: true)
-    public static let pauseResume = HotKeySpec(keyCode: UInt16(kVK_ANSI_P), command: true, shift: true)
+    public static let recordToggle = HotKeySpec(keyCode: UInt16(kVK_ANSI_R), command: true, shift: false, option: true, control: true)
+    public static let pauseResume = HotKeySpec(keyCode: UInt16(kVK_ANSI_P), command: true, shift: false, option: true, control: true)
     public static let cancelRecording = HotKeySpec(keyCode: UInt16(kVK_Escape), command: true, shift: false, option: false, control: false)
-    public static let regionCapture = HotKeySpec(keyCode: UInt16(kVK_ANSI_4), command: true, shift: true)
+    public static let regionCapture = HotKeySpec(keyCode: UInt16(kVK_ANSI_4), command: true, shift: false, option: true, control: true)
 
     /// `⌘⇧R` style rendering. Falls back to a numeric key label for keys the
     /// table does not know, which is honest rather than wrong.

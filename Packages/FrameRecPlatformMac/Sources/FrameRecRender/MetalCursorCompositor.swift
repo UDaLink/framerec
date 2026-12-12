@@ -23,8 +23,44 @@ public final class MetalCursorCompositor: Compositor {
         _ request: CompositionRequest,
         progress: (@Sendable (Double) -> Void)?
     ) async throws {
+        // Metadata is loaded with the modern async API here; the frame loop
+        // itself stays synchronous so the reader and writer inputs can be kept
+        // in lockstep without hopping actors per frame.
         try await Task.detached(priority: .userInitiated) { [renderer] in
-            try Self.perform(request: request, renderer: renderer, progress: progress)
+            let asset = AVURLAsset(url: request.sourceURL)
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            guard let videoTrack = videoTracks.first else {
+                throw FrameRecError.compositionFailed("The recording has no video track")
+            }
+            let assetDuration = try await asset.load(.duration)
+            let naturalSize = try await videoTrack.load(.naturalSize)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            var audioFormats: [CMFormatDescription?] = []
+            for track in audioTracks {
+                audioFormats.append(try await track.load(.formatDescriptions).first)
+            }
+            let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
+            var cameraTrack: AVAssetTrack?
+            var cameraAsset: AVURLAsset?
+            if let cameraURL = request.cameraURL, request.camera.enabled {
+                let asset = AVURLAsset(url: cameraURL)
+                cameraAsset = asset
+                cameraTrack = try await asset.loadTracks(withMediaType: .video).first
+            }
+            try await Self.perform(
+                request: request,
+                asset: asset,
+                videoTrack: videoTrack,
+                audioTracks: audioTracks,
+                audioFormats: audioFormats,
+                cameraTrack: cameraTrack,
+                cameraAsset: cameraAsset,
+                duration: assetDuration,
+                naturalSize: naturalSize,
+                nominalFrameRate: nominalFrameRate,
+                renderer: renderer,
+                progress: progress
+            )
         }.value
     }
 
@@ -32,19 +68,24 @@ public final class MetalCursorCompositor: Compositor {
 
     private static func perform(
         request: CompositionRequest,
+        asset: AVURLAsset,
+        videoTrack: AVAssetTrack,
+        audioTracks: [AVAssetTrack],
+        audioFormats: [CMFormatDescription?],
+        cameraTrack: AVAssetTrack?,
+        cameraAsset: AVURLAsset?,
+        duration assetDuration: CMTime,
+        naturalSize: CGSize,
+        nominalFrameRate: Float,
         renderer: MetalSceneRenderer,
         progress: (@Sendable (Double) -> Void)?
-    ) throws {
+    ) async throws {
+        _ = audioFormats
         let samples: [CursorSample]
         if let cursorURL = request.cursorTrackURL, let data = try? Data(contentsOf: cursorURL) {
             samples = CursorTrackCodec.decode(data)
         } else {
             samples = []
-        }
-
-        let asset = AVURLAsset(url: request.sourceURL)
-        guard let videoTrack = asset.tracks(withMediaType: .video).first else {
-            throw FrameRecError.compositionFailed("The recording has no video track")
         }
 
         let reader: AVAssetReader
@@ -67,24 +108,34 @@ public final class MetalCursorCompositor: Compositor {
         }
         reader.add(videoOutput)
 
-        // Audio is copied through untouched: re-encoding it would only lose
-        // quality and time.
-        var audioPairs: [(AVAssetReaderTrackOutput, AVAssetWriterInput)] = []
-
+        // The video is written on its own first. A writer that carries audio
+        // inputs alongside a 4K video input stops handing out capacity once the
+        // video runs more than a second or two ahead of the slowest audio
+        // track — a long take stalled around sixty seconds in, with the writer
+        // still reporting `.writing` and no error. A single-input writer has no
+        // interleaving to throttle, and the untouched audio is muxed back in a
+        // passthrough export afterwards (see attachAudio).
+        let videoOnlyURL = request.outputURL
+            .deletingPathExtension()
+            .appendingPathExtension("video.mp4")
         let writer: AVAssetWriter
         do {
-            try? FileManager.default.removeItem(at: request.outputURL)
-            writer = try AVAssetWriter(outputURL: request.outputURL, fileType: .mp4)
+            try? FileManager.default.removeItem(at: videoOnlyURL)
+            writer = try AVAssetWriter(outputURL: videoOnlyURL, fileType: .mp4)
         } catch {
             throw FrameRecError.compositionFailed(error.localizedDescription)
         }
-        writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
+        // Deliberately not fragmenting the export: fragments are for surviving a
+        // crash mid-recording, while this is a rewrite of an already complete
+        // file. With a fragment interval set here, finishWriting dropped whatever
+        // sat in the last, still-open fragment — the exported video ended one to
+        // three seconds early, always on a whole second.
 
         let sourceSize = PixelSize(
-            width: Int(videoTrack.naturalSize.width),
-            height: Int(videoTrack.naturalSize.height)
+            width: Int(naturalSize.width),
+            height: Int(naturalSize.height)
         )
-        let nominalRate = Double(videoTrack.nominalFrameRate)
+        let nominalRate = Double(nominalFrameRate)
         let compositionFrameRate = nominalRate > 1 ? FrameRate.closest(to: nominalRate) : FrameRate.fps60
         let videoSettings = AssetWriterSink.videoSettings(
             for: VideoSinkFormat(
@@ -105,24 +156,6 @@ public final class MetalCursorCompositor: Compositor {
             throw FrameRecError.compositionFailed("The encoder rejected the composition settings")
         }
         writer.add(videoInput)
-
-        for track in asset.tracks(withMediaType: .audio) {
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-            guard reader.canAdd(output) else { continue }
-            reader.add(output)
-            guard let rawFormat = track.formatDescriptions.first else { continue }
-            // `formatDescriptions` is [Any]; the element is always a CMFormatDescription.
-            let format = rawFormat as! CMFormatDescription
-            let input = AVAssetWriterInput(
-                mediaType: .audio,
-                outputSettings: nil,
-                sourceFormatHint: format
-            )
-            input.expectsMediaDataInRealTime = false
-            guard writer.canAdd(input) else { continue }
-            writer.add(input)
-            audioPairs.append((output, input))
-        }
 
         var pixelBufferPool: CVPixelBufferPool?
         let poolAttributes: [String: Any] = [
@@ -150,9 +183,12 @@ public final class MetalCursorCompositor: Compositor {
         var cameraOutput: AVAssetReaderTrackOutput?
         var currentCameraFrame: CVPixelBuffer?
         var currentCameraTime = CMTime.negativeInfinity
-        if let cameraURL = request.cameraURL, request.camera.enabled {
-            let cameraAsset = AVURLAsset(url: cameraURL)
-            if let track = cameraAsset.tracks(withMediaType: .video).first,
+        var cameraFrameCount = 0
+        if request.cameraURL != nil, request.camera.enabled {
+            // A track belongs to the asset instance that produced it; building a
+            // second AVURLAsset here made `canAdd` fail and silently dropped the
+            // camera bubble from every export.
+            if let track = cameraTrack, let cameraAsset,
                let camReader = try? AVAssetReader(asset: cameraAsset) {
                 let output = AVAssetReaderTrackOutput(
                     track: track,
@@ -166,33 +202,56 @@ public final class MetalCursorCompositor: Compositor {
                     camReader.startReading()
                     cameraReader = camReader
                     cameraOutput = output
+                } else {
+                    FrameRecLog.write("camera: reader refused the track")
                 }
+            } else {
+                FrameRecLog.write("camera: no track or no reader (track=\(cameraTrack != nil))")
             }
         }
 
         let scale = Float(request.preparation.scaleFactor)
-        let duration = CMTimeGetSeconds(asset.duration)
+        let duration = CMTimeGetSeconds(assetDuration)
         var frameIndex = 0
+        var lastPresentationTime = CMTime.zero
         var formatDescription: CMVideoFormatDescription?
         var failed = false
 
-        while let sample = videoOutput.copyNextSampleBuffer() {
-            guard !failed else { break }
-            while !videoInput.isReadyForMoreMediaData {
+        func waitForCapacity(_ input: AVAssetWriterInput) throws {
+            let started = Date()
+            while !input.isReadyForMoreMediaData {
+                if writer.status != .writing {
+                    FrameRecLog.write("compose: writer left writing at frame \(frameIndex) status=\(writer.status.rawValue) error=\(writer.error?.localizedDescription ?? "nil")")
+                    throw FrameRecError.compositionFailed(writer.error?.localizedDescription ?? "The writer stopped accepting frames")
+                }
+                if Date().timeIntervalSince(started) > 20 {
+                    FrameRecLog.write("compose: encoder stalled at frame \(frameIndex) status=\(writer.status.rawValue) error=\(writer.error?.localizedDescription ?? "nil")")
+                    throw FrameRecError.compositionFailed("The encoder stopped accepting frames")
+                }
                 Thread.sleep(forTimeInterval: 0.002)
             }
+        }
+
+        while let sample = videoOutput.copyNextSampleBuffer() {
+            guard !failed else { break }
+            try waitForCapacity(videoInput)
             guard let imageBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let presentationTime = CMSampleBufferGetPresentationTimeStamp(sample)
+            lastPresentationTime = presentationTime
             let timestamp = FrameTimestamp(seconds: CMTimeGetSeconds(presentationTime))
 
             // Keep the camera bubble roughly in sync.
             if let cameraOutput, let cameraReader {
-                while cameraReader.status == .reading, currentCameraTime <= presentationTime {
+                // Camera frames are pulled until the one that belongs to this
+                // instant: camera time + pre-roll offset == screen time.
+                let cameraDeadline = presentationTime - CMTime(seconds: request.cameraStartOffset.seconds, preferredTimescale: 600)
+                while cameraReader.status == .reading, currentCameraTime <= cameraDeadline {
                     guard let cameraSample = cameraOutput.copyNextSampleBuffer() else { break }
                     let cameraPTS = CMSampleBufferGetPresentationTimeStamp(cameraSample)
                     if let cameraBuffer = CMSampleBufferGetImageBuffer(cameraSample) {
                         currentCameraFrame = cameraBuffer
                         currentCameraTime = cameraPTS
+                        cameraFrameCount += 1
                     }
                 }
             }
@@ -221,7 +280,8 @@ public final class MetalCursorCompositor: Compositor {
                 cursor: state,
                 cursorSize: cursorSize,
                 camera: currentCameraFrame,
-                cameraRect: cameraRect
+                cameraRect: cameraRect,
+                cornerRadiusRatio: request.camera.cornerRadiusRatio
             )
             guard rendered else {
                 failed = true
@@ -251,10 +311,12 @@ public final class MetalCursorCompositor: Compositor {
                 sampleBufferOut: &composed
             )
             if status == noErr, let composed {
-                videoInput.append(composed)
+                if !videoInput.append(composed) {
+                    FrameRecLog.write("composed-video append failed at \(CMTimeGetSeconds(presentationTime))s: \(String(describing: writer.error))")
+                    failed = true
+                    break
+                }
             }
-
-            drainAudio(audioPairs)
 
             frameIndex += 1
             if frameIndex % 20 == 0, let progress {
@@ -263,32 +325,97 @@ public final class MetalCursorCompositor: Compositor {
         }
 
         cameraReader?.cancelReading()
-        drainAudio(audioPairs, force: true)
-
+        FrameRecLog.write(String(format: "compose loop ended: frames=%d lastPTS=%.3f readerStatus=%d assetDuration=%.3f failed=%d cameraFrames=%d cameraOffset=%.3f",
+                                  frameIndex,
+                                  CMTimeGetSeconds(lastPresentationTime),
+                                  reader.status.rawValue,
+                                  CMTimeGetSeconds(assetDuration),
+                                  failed ? 1 : 0,
+                                  cameraFrameCount,
+                                  request.cameraStartOffset.seconds))
         if reader.status == .failed {
             writer.cancelWriting()
             throw FrameRecError.compositionFailed(reader.error?.localizedDescription ?? "Reading failed")
         }
 
         videoInput.markAsFinished()
-        for (_, input) in audioPairs { input.markAsFinished() }
-
-        let finished = DispatchSemaphore(value: 0)
-        writer.finishWriting { finished.signal() }
-        finished.wait()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            writer.finishWriting { continuation.resume() }
+        }
 
         guard writer.status == .completed else {
+            try? FileManager.default.removeItem(at: videoOnlyURL)
             throw FrameRecError.compositionFailed(writer.error?.localizedDescription ?? "Writing failed")
+        }
+
+        if audioTracks.isEmpty {
+            try? FileManager.default.removeItem(at: request.outputURL)
+            try FileManager.default.moveItem(at: videoOnlyURL, to: request.outputURL)
+        } else {
+            do {
+                try await attachAudio(from: asset, audioTracks: audioTracks, to: videoOnlyURL, output: request.outputURL)
+            } catch {
+                try? FileManager.default.removeItem(at: videoOnlyURL)
+                throw error
+            }
+            try? FileManager.default.removeItem(at: videoOnlyURL)
         }
         progress?(1)
     }
 
-    private static func drainAudio(_ pairs: [(AVAssetReaderTrackOutput, AVAssetWriterInput)], force: Bool = false) {
-        for (output, input) in pairs {
-            while input.isReadyForMoreMediaData {
-                guard let sample = output.copyNextSampleBuffer() else { break }
-                input.append(sample)
-                if !force, input.isReadyForMoreMediaData == false { break }
+    /// Puts the untouched audio tracks back next to the composed video.
+    ///
+    /// A passthrough export is a remux, not a re-encode: audio quality is
+    /// untouched and a five minute take is ready in a second or two.
+    private static func attachAudio(
+        from asset: AVURLAsset,
+        audioTracks: [AVAssetTrack],
+        to videoURL: URL,
+        output outputURL: URL
+    ) async throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        guard let composedVideo = try await videoAsset.loadTracks(withMediaType: .video).first else {
+            throw FrameRecError.compositionFailed("The composed video has no video track")
+        }
+        let videoRange = try await composedVideo.load(.timeRange)
+
+        let composition = AVMutableComposition()
+        guard let videoTrack = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw FrameRecError.compositionFailed("Could not build the mux composition")
+        }
+        try videoTrack.insertTimeRange(videoRange, of: composedVideo, at: .zero)
+
+        for track in audioTracks {
+            guard let audioTrack = composition.addMutableTrack(
+                withMediaType: .audio,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { continue }
+            let range = try await track.load(.timeRange)
+            try audioTrack.insertTimeRange(range, of: track, at: .zero)
+        }
+
+        try? FileManager.default.removeItem(at: outputURL)
+        guard let export = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetPassthrough
+        ) else {
+            throw FrameRecError.compositionFailed("Could not create the audio mux export")
+        }
+        export.outputFileType = .mp4
+        export.shouldOptimizeForNetworkUse = false
+
+        if #available(macOS 15.0, *) {
+            try await export.export(to: outputURL, as: .mp4)
+        } else {
+            export.outputURL = outputURL
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                export.exportAsynchronously { continuation.resume() }
+            }
+            guard export.status == .completed else {
+                throw FrameRecError.compositionFailed(export.error?.localizedDescription ?? "Audio mux failed")
             }
         }
     }
@@ -320,7 +447,8 @@ public enum FrameRecExport {
     ) async throws {
         try await Task.detached(priority: .userInitiated) {
             let asset = AVURLAsset(url: videoURL)
-            guard let track = asset.tracks(withMediaType: .video).first else {
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            guard let track = videoTracks.first else {
                 throw FrameRecError.compositionFailed("No video track for GIF export")
             }
 
@@ -328,11 +456,11 @@ public enum FrameRecExport {
             generator.appliesPreferredTrackTransform = true
             generator.requestedTimeToleranceBefore = CMTime(seconds: 0.01, preferredTimescale: 600)
             generator.requestedTimeToleranceAfter = CMTime(seconds: 0.01, preferredTimescale: 600)
-            let natural = track.naturalSize
+            let natural = try await track.load(.naturalSize)
             let scale = min(1, Double(maxWidth) / max(1, Double(natural.width)))
             generator.maximumSize = CGSize(width: natural.width * scale, height: natural.height * scale)
 
-            let duration = CMTimeGetSeconds(asset.duration)
+            let duration = try await asset.load(.duration).seconds
             guard duration > 0 else {
                 throw FrameRecError.compositionFailed("The recording is empty")
             }
@@ -379,7 +507,8 @@ public enum FrameRecExport {
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: maxWidth, height: maxWidth)
-            let time = CMTime(seconds: min(1, max(0, CMTimeGetSeconds(asset.duration) * 0.1)), preferredTimescale: 600)
+            let seconds = (try? await asset.load(.duration))?.seconds ?? 0
+            let time = CMTime(seconds: min(1, max(0, seconds * 0.1)), preferredTimescale: 600)
             return try? generator.copyCGImage(at: time, actualTime: nil)
         }.value
     }

@@ -38,6 +38,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         refreshIdleTitle()
+        // Windows and displays rarely change; warming the list means the very
+        // first click on the menu already lists something.
+        enumerateSources()
     }
 
     // MARK: - Title

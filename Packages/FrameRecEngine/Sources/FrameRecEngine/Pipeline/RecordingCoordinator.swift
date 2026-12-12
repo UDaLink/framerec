@@ -43,6 +43,10 @@ public final class RecordingCoordinator {
     private var sink: MediaSink?
     private var cursorRecorder: CursorTrackRecorder?
     private var cameraRecorder: CameraRecorder?
+    /// Wall clock when the camera began writing; the difference to `arm()` is
+    /// what aligns the bubble with the screen timeline.
+    private var cameraStartedAt: FrameTimestamp?
+    private var cameraStartOffset: FrameTimestamp = .zero
     private var microphone: AudioFrameSource?
     private var cursorSummary: CursorTrackSummary?
     private var cameraInfo: CameraTrackInfo?
@@ -127,6 +131,9 @@ public final class RecordingCoordinator {
 
         let mediaSink = deps.makeSink(config, layout)
         self.sink = mediaSink
+        if let preparation = preparation, preparation.frameRateWasClamped {
+            onWarning?("This display refreshes at \(preparation.frameRate.value) Hz, so the take is recorded at \(preparation.frameRate.value) fps.")
+        }
         try mediaSink.open(configuration: config, video: videoFormat, audioTracks: audioFormats)
 
         var manifest = RecordingManifest(
@@ -159,6 +166,26 @@ public final class RecordingCoordinator {
         // Capture spins up before the countdown so its ~300 ms startup hides
         // behind 3-2-1 instead of showing up as a stutter on frame one.
         try await startCaptureStream(captureBackend, config: config)
+
+        // The camera warms up in the same window. Awaiting it here is what keeps
+        // the bubble's timeline aligned with the screen: starting it after the
+        // countdown used to leave the first two seconds of every take without a
+        // camera frame, and a file a couple of seconds shorter than the video.
+        if config.camera.enabled {
+            let recorder = deps.makeCameraRecorder()
+            cameraRecorder = recorder
+            let cameraSettings = config.camera
+            if let recorder {
+                cameraStartedAt = deps.clock.now()
+                do {
+                    let info = try await recorder.start(settings: cameraSettings, outputURL: layout.cameraURL)
+                    cameraInfo = info
+                } catch {
+                    cameraRecorder = nil
+                    onWarning?("Camera failed: \(error.localizedDescription)")
+                }
+            }
+        }
 
         if config.countdownSeconds > 0 {
             try transition(.beginCountdown(remaining: config.countdownSeconds), now: deps.clock.now())
@@ -211,6 +238,21 @@ public final class RecordingCoordinator {
         cameraRecorder = nil
         microphone?.stop()
         microphone = nil
+
+        // A stop that lands before a single frame reached the encoder — a
+        // double tap of the stop shortcut, or a stray start — is not a failed
+        // take. Failing here would leave a zero-length partial on disk.
+        if statistics.encodedFrames == 0 {
+            sink?.cancel()
+            sink = nil
+            if let layout {
+                try? FileManager.default.removeItem(at: layout.directory)
+            }
+            machine.reset()
+            publish(.idle)
+            currentArtifact = nil
+            throw FrameRecError.cancelled
+        }
 
         guard let sink, let layout, var manifest else {
             try? transition(.fail(.writerFailed("Session state was lost")), now: deps.clock.now())
@@ -314,6 +356,7 @@ public final class RecordingCoordinator {
             sourceURL: artifact.rawVideoURL,
             cursorTrackURL: artifact.cursorTrackURL,
             cameraURL: artifact.cameraURL,
+            cameraStartOffset: cameraStartOffset,
             outputURL: layout.composedVideoURL,
             cursor: configuration.cursor,
             camera: configuration.camera,
@@ -444,6 +487,10 @@ public final class RecordingCoordinator {
         pump.frameInterval = preparation?.frameRate.frameDuration ?? FrameRate.fps60.frameDuration
         pipelineLock.unlock()
 
+        if let cameraStartedAt {
+            let elapsed = deps.clock.now() - cameraStartedAt
+            cameraStartOffset = elapsed < .zero ? .zero : elapsed
+        }
         try transition(.beginRecording, now: deps.clock.now())
 
         guard let configuration else { return }
@@ -477,19 +524,6 @@ public final class RecordingCoordinator {
             }
         }
 
-        if configuration.camera.enabled, let layout {
-            let recorder = deps.makeCameraRecorder()
-            cameraRecorder = recorder
-            let cameraSettings = configuration.camera
-            Task { [weak self] in
-                do {
-                    let info = try await recorder?.start(settings: cameraSettings, outputURL: layout.cameraURL)
-                    await MainActor.run { self?.cameraInfo = info }
-                } catch {
-                    await MainActor.run { self?.onWarning?("Camera failed: \(error.localizedDescription)") }
-                }
-            }
-        }
     }
 
     // MARK: - Preconditions
@@ -516,13 +550,12 @@ public final class RecordingCoordinator {
             )
         }
         if configuration.audio.capturesMicrophone {
-            let channels = configuration.audio.voiceProcessingEnabled ? 1 : 2
             formats.append(
                 AudioSinkFormat(
                     track: .microphone,
                     sampleRate: configuration.audio.sampleRate,
-                    channelCount: channels,
-                    bitrate: channels == 1 ? 128_000 : 192_000
+                    channelCount: configuration.audio.voiceProcessingEnabled ? 1 : 2,
+                    bitrate: configuration.audio.voiceProcessingEnabled ? 128_000 : 192_000
                 )
             )
         }

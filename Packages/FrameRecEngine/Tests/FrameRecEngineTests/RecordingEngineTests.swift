@@ -322,7 +322,8 @@ final class RecordingCoordinatorTests: XCTestCase {
         configuration.video.bitratePreset = .standard
         try await coordinator.start(configuration: configuration)
         XCTAssertEqual(fixture.sink.videoFormat?.averageBitrate, 16_000_000)
-        _ = try await coordinator.stop()
+        // No frames were produced, so stop() treats this as a cancelled take.
+        await coordinator.cancel()
     }
 }
 

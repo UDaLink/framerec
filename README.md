@@ -62,7 +62,7 @@ misses one, that is a bug.
   Metal; optional click ripples
 - **Camera**: picture-in-picture recorded to its own `.mov`, aligned by timestamp
 - **Overlay HUD**: duration, size, bitrate, dropped frames — excluded from the capture
-- **Global shortcuts**: `⌘⇧R` record, `⌘⇧P` pause, `⌘⇧4` region, `⌘⇧Esc` cancel
+- **Global shortcuts**: `⌃⌥⌘R` record, `⌃⌥⌘P` pause, `⌃⌥⌘4` region, `⌘Esc` cancel. They deliberately avoid the screenshot chords (`⌘⇧3/4/5`) and browser reload (`⌘⇧R`); every binding is editable in Settings → Shortcuts.
 - **Crash safety**: fragmented MP4 plus a manifest; interrupted takes are recovered
   and renamed on next launch
 - **Export**: MP4 and GIF (12 fps, 720 px wide), plus thumbnails in the history window
@@ -98,7 +98,7 @@ Requires macOS 14 (Sonoma) or newer and Xcode 16+.
 
 ## Using it
 
-FrameRec lives in the menu bar. Click the record icon, or press `⌘⇧R`.
+FrameRec lives in the menu bar. Click the record icon, or press `⌃⌥⌘R`.
 
 - **Record → Display / Window** picks a target from the live list
 - **Record Region…** dims the screen and lets you drag; `Esc` cancels

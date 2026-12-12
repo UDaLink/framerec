@@ -33,21 +33,27 @@ public final class MicrophoneSource: AudioFrameSource {
             try? selectDevice(uid: uid, on: input)
         }
 
+        var voiceProcessingActive = false
         if settings.voiceProcessingEnabled {
             do {
                 try input.setVoiceProcessingEnabled(true)
+                voiceProcessingActive = true
             } catch {
                 // Not fatal: the raw device still records, just without AEC.
-                NSLog("[FrameRec] Voice processing unavailable: %@", error.localizedDescription)
+                FrameRecLog.write("voice processing unavailable: \(error.localizedDescription)")
             }
         }
+
 
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.channelCount > 0 else {
             throw FrameRecError.microphoneUnavailable("The selected input reports no channels")
         }
 
-        let desiredChannels: AVAudioChannelCount = settings.voiceProcessingEnabled ? 1 : min(2, inputFormat.channelCount)
+        // Voice processing is mono by design (it is a speech signal after AEC);
+        // the raw device keeps its stereo image. The sink declares the matching
+        // channel count before capture starts.
+        let desiredChannels: AVAudioChannelCount = voiceProcessingActive ? 1 : 2
         guard let target = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: Double(settings.sampleRate),
@@ -88,22 +94,40 @@ public final class MicrophoneSource: AudioFrameSource {
     private func process(buffer: AVAudioPCMBuffer, time: AVAudioTime) {
         guard let targetFormat, let converter, let handler else { return }
 
-        let ratio = targetFormat.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-        guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
+        // Voice processing hands back a multichannel (7-channel on macOS 27)
+        // spatial buffer. AVAudioConverter silently produces unusable PCM for
+        // that layout, which the AAC encoder turns into a corrupt MP4, so mono
+        // downmix is done by hand and only rate conversion is left to the
+        // converter.
+        let canDownmix = targetFormat.channelCount == 1
+            && buffer.format.commonFormat == .pcmFormatFloat32
+            && buffer.format.sampleRate == targetFormat.sampleRate
+            && buffer.format.channelCount > 1
+        let source = canDownmix ? (Self.downmixToMono(buffer) ?? buffer) : buffer
 
-        var consumed = false
-        var error: NSError?
-        converter.convert(to: converted, error: &error) { _, status in
-            if consumed {
-                status.pointee = .noDataNow
-                return nil
+        let converted: AVAudioPCMBuffer
+        if canDownmix, source.format.sampleRate == targetFormat.sampleRate {
+            // The converter was built for the device's own layout; feeding it
+            // the hand-downmixed mono buffer makes it return nothing at all.
+            converted = source
+        } else {
+            let ratio = targetFormat.sampleRate / source.format.sampleRate
+            let capacity = AVAudioFrameCount(Double(source.frameLength) * ratio) + 64
+            guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
+            var consumed = false
+            var error: NSError?
+            converter.convert(to: output, error: &error) { _, status in
+                if consumed {
+                    status.pointee = .noDataNow
+                    return nil
+                }
+                consumed = true
+                status.pointee = .haveData
+                return source
             }
-            consumed = true
-            status.pointee = .haveData
-            return buffer
+            guard error == nil, output.frameLength > 0 else { return }
+            converted = output
         }
-        guard error == nil, converted.frameLength > 0 else { return }
 
         updateLevel(from: converted)
 
@@ -111,7 +135,11 @@ public final class MicrophoneSource: AudioFrameSource {
         if time.isHostTimeValid {
             pts = CMClockMakeHostTimeFromSystemUnits(time.hostTime)
         } else {
-            pts = CMTime(value: accumulator, timescale: CMTimeScale(targetFormat.sampleRate))
+            // The tap sometimes arrives without a host time. Sampling the host
+            // clock keeps mic timestamps on the same timeline as screen frames
+            // (a sample-count accumulator would start at zero and be rebased to
+            // a negative offset, collapsing every buffer onto the same PTS).
+            pts = CMClockGetTime(CMClockGetHostTimeClock())
         }
         accumulator += AVAudioFramePosition(converted.frameLength)
 
@@ -126,6 +154,33 @@ public final class MicrophoneSource: AudioFrameSource {
                 buffer: OpaqueSampleBuffer(sampleBuffer)
             )
         )
+    }
+
+    /// Averages every channel into a new mono float buffer. Cheap enough for
+    /// voice rate (48 kHz × 7 channels) and avoids the converter's channel-mix
+    /// path entirely.
+    static func downmixToMono(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let channels = buffer.floatChannelData else { return nil }
+        let frames = Int(buffer.frameLength)
+        let count = Int(buffer.format.channelCount)
+        guard frames > 0, count > 0,
+              let mono = AVAudioPCMBuffer(
+                pcmFormat: AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32,
+                    sampleRate: buffer.format.sampleRate,
+                    channels: 1,
+                    interleaved: false
+                )!,
+                frameCapacity: buffer.frameCapacity
+              ) else { return nil }
+        mono.frameLength = buffer.frameLength
+        guard let out = mono.floatChannelData?[0] else { return nil }
+        for frame in 0..<frames {
+            var sum: Float = 0
+            for channel in 0..<count { sum += channels[channel][frame] }
+            out[frame] = sum / Float(count)
+        }
+        return mono
     }
 
     private func updateLevel(from buffer: AVAudioPCMBuffer) {
@@ -203,19 +258,70 @@ public final class MicrophoneSource: AudioFrameSource {
         )
         guard formatStatus == noErr, let formatDescription else { return nil }
 
+        // One timing entry describes the *whole* buffer: its duration must cover
+        // every frame it holds. A duration of one sample makes consecutive mic
+        // buffers overlap, which corrupts the AAC track (and the MP4 with it).
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: CMTimeScale(asbd.mSampleRate)),
+            duration: CMTime(value: CMTimeValue(buffer.frameLength), timescale: CMTimeScale(asbd.mSampleRate)),
             presentationTimeStamp: presentationTime,
             decodeTimeStamp: .invalid
         )
 
-        var sampleBuffer: CMSampleBuffer?
-        let createStatus = CMSampleBufferCreate(
+        // Copy the PCM into a CMBlockBuffer. A non-interleaved buffer has one
+        // `AudioBuffer` per channel, so both the byte count and the copy have to
+        // walk the whole list — copying only the first channel produced a sample
+        // buffer whose size disagreed with its sample count, and the AAC track
+        // (plus the MP4 around it) came out unreadable.
+        let audioBufferList = UnsafeMutableAudioBufferListPointer(
+            UnsafeMutablePointer(mutating: buffer.audioBufferList)
+        )
+        // Size the copy from the *frame count*, not from `mDataByteSize`: a
+        // non-interleaved buffer reports its capacity there, so copying that
+        // many bytes pads the sample buffer past its declared sample count and
+        // the AAC encoder produces a corrupt track.
+        let channels = Int(buffer.format.channelCount)
+        let bytesPerFrame = 4 // Float32
+        let frames = Int(buffer.frameLength)
+        let perBufferBytes = frames * bytesPerFrame
+        let byteCount = audioBufferList.count == 1 && channels > 1
+            ? perBufferBytes * channels
+            : perBufferBytes * max(1, min(channels, audioBufferList.count))
+        guard byteCount > 0 else { return nil }
+
+        var blockBuffer: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
-            dataBuffer: nil,
-            dataReady: false,
-            makeDataReadyCallback: nil,
-            refcon: nil,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else { return nil }
+
+        var offset = 0
+        for audioBuffer in audioBufferList {
+            let size = audioBufferList.count == 1
+                ? byteCount
+                : min(perBufferBytes, byteCount - offset)
+            guard size > 0, let data = audioBuffer.mData else { continue }
+            let copyStatus = CMBlockBufferReplaceDataBytes(
+                with: data,
+                blockBuffer: blockBuffer,
+                offsetIntoDestination: offset,
+                dataLength: size
+            )
+            guard copyStatus == kCMBlockBufferNoErr else { return nil }
+            offset += size
+        }
+
+        var sampleBuffer: CMSampleBuffer?
+        let createStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
             formatDescription: formatDescription,
             sampleCount: CMItemCount(buffer.frameLength),
             sampleTimingEntryCount: 1,
@@ -224,15 +330,10 @@ public final class MicrophoneSource: AudioFrameSource {
             sampleSizeArray: nil,
             sampleBufferOut: &sampleBuffer
         )
-        guard createStatus == noErr, let sampleBuffer else { return nil }
-
-        let dataStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
-            sampleBuffer,
-            blockBufferAllocator: kCFAllocatorDefault,
-            blockBufferMemoryAllocator: kCFAllocatorDefault,
-            flags: 0,
-            bufferList: buffer.audioBufferList
-        )
-        return dataStatus == noErr ? sampleBuffer : nil
+        guard createStatus == noErr else {
+            FrameRecLog.write("mic CreateReady failed \(createStatus)")
+            return nil
+        }
+        return sampleBuffer
     }
 }

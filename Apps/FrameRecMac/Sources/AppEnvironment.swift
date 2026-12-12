@@ -69,6 +69,7 @@ final class AppEnvironment {
             Task { @MainActor in self?.onStatistics?(stats) }
         }
         coordinator.onWarning = { [weak self] message in
+            FrameRecLog.write("warning: \(message)")
             Task { @MainActor in self?.onWarning?(message) }
         }
 
@@ -84,6 +85,9 @@ final class AppEnvironment {
         guard let coordinator else { return nil }
         do {
             return try await coordinator.stop()
+        } catch FrameRecError.cancelled {
+            // A stop before the first frame is a cancelled take, not a failure.
+            return nil
         } catch {
             onWarning?(error.localizedDescription)
             return nil
@@ -98,18 +102,23 @@ final class AppEnvironment {
     }
 
     private func handleStateChange(_ state: RecordingState) {
+        FrameRecLog.write("state -> \(state)")
         onStateChange?(state)
         guard case .finished(let artifact) = state else { return }
+        // Hand the finished coordinator to the compositor before dropping it:
+        // composing needs the coordinator that owns this take's session.
+        let finished = coordinator
         coordinator = nil
-        if settings.output.autoComposesCursorTrack, artifact.cursorTrackURL != nil {
-            composeInBackground(artifact: artifact)
+        if settings.output.autoComposesCursorTrack,
+           artifact.cursorTrackURL != nil,
+           let finished {
+            composeInBackground(artifact: artifact, coordinator: finished)
         }
     }
 
     /// Composition runs after the file is safely closed, so the user can start
     /// another take while it works.
-    func composeInBackground(artifact: RecordingArtifact) {
-        guard let coordinator else { return }
+    func composeInBackground(artifact: RecordingArtifact, coordinator: RecordingCoordinator) {
         let sessionID = artifact.sessionID
         composers[sessionID] = coordinator
         Task { [weak self] in
@@ -122,6 +131,7 @@ final class AppEnvironment {
                     self?.onCompositionFinished?(composed)
                 }
             } catch {
+                FrameRecLog.write("composition failed: \(String(describing: error))")
                 await MainActor.run {
                     self?.composers[sessionID] = nil
                     self?.onWarning?("Cursor pass failed: \(error.localizedDescription)")

@@ -176,6 +176,19 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
         guard writer.status == .completed else {
             throw FrameRecError.writerFailed(writer.error?.localizedDescription ?? "finishWriting failed")
         }
+        guard frameCounter > 0 else {
+            throw FrameRecError.writerFailed("No video frame reached the encoder")
+        }
+
+        // A writer can report success and still close an unreadable file (that is
+        // how a 120 fps request once produced a 14 KB "finalized" MP4). Read the
+        // result back before calling the take good.
+        let probe = AVURLAsset(url: outputURL)
+        let duration = (try? await probe.load(.duration)) ?? .invalid
+        let videoTracks = (try? await probe.loadTracks(withMediaType: .video)) ?? []
+        guard duration.isValid, duration > .zero, !videoTracks.isEmpty else {
+            throw FrameRecError.writerFailed("The encoder closed the file without readable video")
+        }
 
         try? FileManager.default.removeItem(at: rawURL)
         try FileManager.default.moveItem(at: outputURL, to: rawURL)

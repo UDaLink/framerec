@@ -18,9 +18,20 @@ settings:
     DEAD_CODE_STRIPPING: YES
     CLANG_ENABLE_MODULES: YES
     SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
+    # A shipping app must be one optimised binary: the debug dylib and the
+    # preview stub are development scaffolding, and they also break codesigning
+    # with a real identity because the dylib and the executable end up with
+    # different Team IDs.
+    ENABLE_DEBUG_DYLIB: NO
+  configs:
     # Optimisation is on in Debug for the capture and render targets only; the
-    # app itself stays at -Onone so breakpoints behave.
-    SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+    # app itself stays at -Onone so breakpoints behave. Release is optimised —
+    # this line was previously inherited by both configurations, which shipped
+    # an unoptimised release build.
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
 
 packages:
   FrameRecCore:

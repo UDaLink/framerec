@@ -6,6 +6,35 @@ All notable changes to FrameRec are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-12
+
+Live-fire fixes from the first full manual pass on real hardware. See
+`docs/manual-test-2026-12-12.md` for the matrix and evidence.
+
+### Fixed
+
+- Microphone track no longer corrupts the MP4: per-buffer duration, block-buffer
+  construction, and a manual downmix for 7-channel voice-processed input
+- Static regions capture at the requested frame rate; the heartbeat no longer
+  stacks duplicates on live frames and stretch the timeline past real time
+- 120 fps is clamped to the display refresh rate with an explicit warning
+- Composition no longer deadlocks: video is written single-input, audio is remuxed
+  in a passthrough export; stalled encoders now fail loudly instead of hanging
+- `finish()` refuses to finalise an empty file
+- Stopping before the first frame is treated as a cancel and leaves nothing behind
+- Release builds are actually optimised (`-O` instead of `-Onone`)
+- The region overlay accepts its first click and cannot stack copies
+- Camera picture-in-picture appears immediately and stays in sync
+- Global shortcuts keep working while FrameRec is the active app, and menu-driven
+  start/stop returns focus to the previous app
+
+### Changed
+
+- Default shortcuts are now `⌃⌥⌘R` record, `⌃⌥⌘P` pause, `⌃⌥⌘4` region and
+  `⌘Esc` cancel — the old defaults collided with the system screenshot chords and
+  Chrome's hard reload
+- Voice processing is off by default on macOS 27; see the known limitations
+
 ## [0.1.0] — 2026-12-12
 
 The first release. macOS 14+, Apple silicon and Intel.
@@ -45,5 +74,6 @@ The first release. macOS 14+, Apple silicon and Intel.
 - The cursor pass runs after stop; there is no live cursor preview
 - No Sparkle auto-update in this release
 
-[Unreleased]: https://github.com/udalink/framerec/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/udalink/framerec/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/udalink/framerec/releases/tag/v0.1.1
 [0.1.0]: https://github.com/udalink/framerec/releases/tag/v0.1.0

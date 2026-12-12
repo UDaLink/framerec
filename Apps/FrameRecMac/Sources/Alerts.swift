@@ -24,6 +24,23 @@ enum Alerts {
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
+
+    /// Two-button prompt. Returns true when the user picked the primary action.
+    static func confirm(
+        _ message: String,
+        title: String,
+        primary: String,
+        secondary: String = "Cancel"
+    ) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: primary)
+        alert.addButton(withTitle: L(secondary))
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
 }
 
 enum Sound {

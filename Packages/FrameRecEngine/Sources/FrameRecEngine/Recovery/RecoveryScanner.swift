@@ -27,6 +27,14 @@ public struct RecoveryScanner: Sendable {
         self.store = store
     }
 
+    /// Byte count for a file, or nil when nothing is there.
+    static func fileSize(_ url: URL) -> Int64? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let number = attributes[.size] as? NSNumber
+        else { return nil }
+        return number.int64Value
+    }
+
     public func scan(root: URL) -> [InterruptedSession] {
         let fileManager = FileManager.default
         guard let entries = try? fileManager.contentsOfDirectory(
@@ -111,7 +119,15 @@ public struct RecoveryScanner: Sendable {
         let composed = manifest.composedVideoFilename.map { directory.appendingPathComponent($0) }
         let cursor = manifest.cursorTrackFilename.map { directory.appendingPathComponent($0) }
         let camera = manifest.cameraFilename.map { directory.appendingPathComponent($0) }
-        let size = (try? FileManager.default.attributesOfItem(atPath: raw.path)[.size] as? NSNumber)?.int64Value ?? 0
+        // The take can live in three places: the clean file at the session root,
+        // the composed render, or the archived raw copy under raw/ once the pass
+        // has finished. Report the first one that exists so history never shows
+        // a finished 30-second take as "0 KB".
+        let layout = RecordingSessionLayout(directory: directory, stem: base)
+        let size = Self.fileSize(raw)
+            ?? Self.fileSize(layout.archivedRawVideoURL())
+            ?? composed.flatMap(Self.fileSize)
+            ?? 0
 
         return RecordingArtifact(
             sessionID: manifest.sessionID,
