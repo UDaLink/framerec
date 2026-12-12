@@ -35,9 +35,18 @@ jobs:
       - name: Package tests
         run: |
           set -e
-          for p in FrameRecCore FrameRecEngine FrameRecPlatformMac FrameRecUI; do
+          for p in FrameRecCore FrameRecEngine; do
             echo "::group::$p"
             swift test --package-path "Packages/$p"
+            echo "::endgroup::"
+          done
+
+      - name: Package builds
+        run: |
+          set -e
+          for p in FrameRecPlatformMac FrameRecUI; do
+            echo "::group::$p"
+            swift build --package-path "Packages/$p"
             echo "::endgroup::"
           done
 

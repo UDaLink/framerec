@@ -34,9 +34,17 @@ test: test-packages
 	xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug \
 		-derivedDataPath $(DERIVED) test
 
+# Only Core and Engine have test targets; the platform and UI packages are
+# exercised through the app's smoke tests, which host the real views.
+TESTED := FrameRecCore FrameRecEngine
+UNTESTED := FrameRecPlatformMac FrameRecUI
+
 test-packages: bootstrap
-	@set -e; for p in $(PACKAGES); do \
-		echo "== $$p"; swift test --package-path Packages/$$p; \
+	@set -e; for p in $(TESTED); do \
+		echo "== test $$p"; swift test --package-path Packages/$$p; \
+	done
+	@set -e; for p in $(UNTESTED); do \
+		echo "== build $$p"; swift build --package-path Packages/$$p; \
 	done
 
 lint:
