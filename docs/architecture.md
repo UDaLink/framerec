@@ -16,7 +16,7 @@ to its left.**
 ```
 
 `FrameRecEngine` knows about `FrameRecCore` and nothing else. `FrameRecUI` may talk to
-the engine and to the platform package's non-capture services (settings, hot keys),
+the engine and to the platform package's non-capture services (settings, permissions),
 never to `ScreenCaptureBackend`. The app target is the only place that wires the four
 together.
 

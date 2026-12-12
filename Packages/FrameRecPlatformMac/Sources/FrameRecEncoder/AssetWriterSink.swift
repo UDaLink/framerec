@@ -32,6 +32,15 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
     private var started = false
     private var cancelled = false
 
+    private var frameInterval: FrameTimestamp = FrameRate.fps60.frameDuration
+    private var encoderDroppedFrames: UInt64 = 0
+    private var slowAppends: UInt64 = 0
+    private var maxAppendMilliseconds: Double = 0
+    /// Audio and video arrive on different queues. AVAssetWriter tolerates
+    /// concurrent appends only in theory; in practice interleaved calls can fail
+    /// with AVError -11800. One lock keeps the writer single-threaded.
+    private let appendLock = NSLock()
+
     public private(set) var statistics: RecordingStats = .zero
 
     public init(outputURL: URL) {
@@ -76,6 +85,7 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = true
         videoInput.mediaTimeScale = CMTimeScale(video.frameRate.numerator)
+        frameInterval = video.frameRate.frameDuration
         guard writer.canAdd(videoInput) else {
             throw FrameRecError.encoderFailed("The system rejected the video encoder settings")
         }
@@ -109,16 +119,33 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
     // MARK: - Append
 
     public func append(video frame: VideoFrame) throws {
+        appendLock.lock()
+        defer { appendLock.unlock() }
         guard !cancelled, let writer, writer.status == .writing, let videoInput else { return }
-        guard videoInput.isReadyForMoreMediaData else { return }
         guard let opaque = frame.buffer as? OpaqueSampleBuffer else {
             throw FrameRecError.encoderFailed("Unexpected frame buffer type")
         }
-        let sampleBuffer = opaque.storage as! CMSampleBuffer
-        guard let retimed = Self.retimed(sampleBuffer, to: frame.timing, fallbackDuration: FrameTimestamp(nanoseconds: 16_666_667)) else {
+        // A frame the encoder cannot take right now used to vanish without a
+        // trace. Count it: the number is the difference between "the capture
+        // stuttered" and "the writer did".
+        guard videoInput.isReadyForMoreMediaData else {
+            encoderDroppedFrames += 1
             return
         }
-        if !videoInput.append(retimed) {
+        let sampleBuffer = opaque.storage as! CMSampleBuffer
+        guard let retimed = Self.retimed(sampleBuffer, to: frame.timing, fallbackDuration: frameInterval) else {
+            return
+        }
+        let appendStart = CFAbsoluteTimeGetCurrent()
+        let appended = videoInput.append(retimed)
+        let appendMilliseconds = (CFAbsoluteTimeGetCurrent() - appendStart) * 1000
+        maxAppendMilliseconds = max(maxAppendMilliseconds, appendMilliseconds)
+        if appendMilliseconds > 16 { slowAppends += 1 }
+        if !appended {
+            let nsError = writer.error as NSError?
+            FrameRecLog.write(
+                "video append failed at \(String(format: "%.3f", frame.timing.seconds))s status=\(writer.status.rawValue) err=\(nsError?.domain ?? "-")/\(nsError?.code ?? 0) \(nsError?.localizedDescription ?? "-")"
+            )
             throw FrameRecError.encoderFailed(writer.error?.localizedDescription ?? "Video append failed")
         }
         frameCounter += 1
@@ -128,6 +155,8 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
     }
 
     public func append(audio frame: AudioFrame) throws {
+        appendLock.lock()
+        defer { appendLock.unlock() }
         guard !cancelled, let writer, writer.status == .writing else { return }
         guard let input = audioInputs[frame.track] else { return }
         guard input.isReadyForMoreMediaData else { return }
@@ -137,6 +166,10 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
             return
         }
         if !input.append(retimed) {
+            let nsError = writer.error as NSError?
+            FrameRecLog.write(
+                "audio append failed track=\(frame.track) at \(String(format: "%.3f", frame.timing.seconds))s status=\(writer.status.rawValue) err=\(nsError?.domain ?? "-")/\(nsError?.code ?? 0) \(nsError?.localizedDescription ?? "-")"
+            )
             throw FrameRecError.encoderFailed(writer.error?.localizedDescription ?? "Audio append failed")
         }
         audioCounter += 1
@@ -164,6 +197,10 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
         guard let writer, started, !cancelled else {
             throw FrameRecError.writerFailed("The writer was never started")
         }
+
+        FrameRecLog.write(
+            "encoder: writerNotReadyDrops=\(encoderDroppedFrames) slowAppends=\(slowAppends) maxAppend=\(String(format: "%.1f", maxAppendMilliseconds))ms"
+        )
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             videoInput?.markAsFinished()

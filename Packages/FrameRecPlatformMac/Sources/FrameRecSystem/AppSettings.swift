@@ -20,7 +20,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var recordingsDirectory: URL
     public var showsHUD: Bool
     public var playsFeedbackSounds: Bool
-    public var hotKeys: HotKeyBindings
     public var hasCompletedOnboarding: Bool
     public var preferredMicrophoneUID: String?
     public var preferredCameraUID: String?
@@ -36,9 +35,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         output: OutputSettings = .default,
         countdownSeconds: Int = 3,
         recordingsDirectory: URL = AppPaths.defaultRecordingsDirectory,
-        showsHUD: Bool = true,
+        showsHUD: Bool = false,
         playsFeedbackSounds: Bool = true,
-        hotKeys: HotKeyBindings = HotKeyBindings(),
         hasCompletedOnboarding: Bool = false,
         preferredMicrophoneUID: String? = nil,
         preferredCameraUID: String? = nil,
@@ -55,7 +53,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.recordingsDirectory = recordingsDirectory
         self.showsHUD = showsHUD
         self.playsFeedbackSounds = playsFeedbackSounds
-        self.hotKeys = hotKeys
         self.hasCompletedOnboarding = hasCompletedOnboarding
         self.preferredMicrophoneUID = preferredMicrophoneUID
         self.preferredCameraUID = preferredCameraUID

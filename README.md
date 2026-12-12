@@ -61,8 +61,10 @@ misses one, that is a bug.
 - **Cursor**: recorded off-screen as a time-stamped track, composited later with
   Metal; optional click ripples
 - **Camera**: picture-in-picture recorded to its own `.mov`, aligned by timestamp
-- **Overlay HUD**: duration, size, bitrate, dropped frames — excluded from the capture
-- **Global shortcuts**: `⌃⌥⌘R` record, `⌃⌥⌘P` pause, `⌃⌥⌘4` region, `⌘Esc` cancel. They deliberately avoid the screenshot chords (`⌘⇧3/4/5`) and browser reload (`⌘⇧R`); every binding is editable in Settings → Shortcuts.
+- **Overlay HUD**: duration, size, bitrate and dropped frames, off by default and
+  excluded from the capture; turn it on in Settings → General
+- **No global shortcuts**: start, pause and stop live in the menu bar. FrameRec
+  never registers a chord, so it cannot swallow one another app owns
 - **Crash safety**: fragmented MP4 plus a manifest; interrupted takes are recovered
   and renamed on next launch
 - **Export**: MP4 and GIF (12 fps, 720 px wide), plus thumbnails in the history window
@@ -98,12 +100,12 @@ Requires macOS 14 (Sonoma) or newer and Xcode 16+.
 
 ## Using it
 
-FrameRec lives in the menu bar. Click the record icon, or press `⌃⌥⌘R`.
+FrameRec lives in the menu bar. Click the record icon to start.
 
 - **Record → Display / Window** picks a target from the live list
 - **Record Region…** dims the screen and lets you drag; `Esc` cancels
-- While recording, the HUD at the bottom of the screen shows live stats — click
-  pause, or stop; both are also in the menu
+- If you enable the floating HUD (Settings → General) it shows live stats while
+  recording and offers pause and stop; both are always in the menu
 - When you stop, `<name>.mp4` is final within a second. If the cursor track exists,
   a background Metal pass writes `<name> (cursor).mp4` next to it
 
@@ -137,7 +139,7 @@ FrameRecEngine ──────────┘              │
   timestamp folding, bitrate metering, manifest flushing, recovery scanning.
 - **FrameRecPlatformMac** — the macOS implementations: ScreenCaptureKit capture,
   AVAudioEngine microphone with voice processing, AVAssetWriter sink, Metal cursor
-  compositor, GIF export, Carbon hot keys, permissions.
+  compositor, GIF export, permissions.
 - **FrameRecUI** — design system plus SwiftUI settings, history and onboarding.
 
 Full detail, including the threading model and the recovery algorithm, is in

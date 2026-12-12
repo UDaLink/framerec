@@ -6,6 +6,34 @@ All notable changes to FrameRec are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] — 2026-12-12
+
+Second pass on real hardware, driven by the first user report.
+
+### Fixed
+
+- The composited cursor sat away from the real pointer: `cursorScale` was applied
+  to the coordinate as well as the sprite, so the default 1.15 put a 4K pointer up
+  to ~300 px off toward the bottom-right. Position now uses the display scale
+  only; the preference still changes the sprite size
+- Writer back-pressure is no longer invisible: frames the encoder refuses,
+  appends slower than one frame interval, and the worst append time are logged
+  for every take
+- Video and audio appends are serialised; concurrent appends could fail the
+  writer with AVError -11800 on macOS 27
+
+### Changed
+
+- The floating HUD is now off by default. The toggle remains in Settings → General
+- ScreenCaptureKit's queue is five frames deep instead of three, so a compositor
+  hiccup does not become a missing frame
+
+### Removed
+
+- Global shortcuts, entirely: the Carbon hot-key centre, the local key monitor,
+  the Shortcuts settings tab and the `hotKeys` settings field are gone. Start,
+  pause and stop live in the menu bar, and FrameRec no longer registers a chord
+
 ## [0.1.1] — 2026-12-12
 
 Live-fire fixes from the first full manual pass on real hardware. See

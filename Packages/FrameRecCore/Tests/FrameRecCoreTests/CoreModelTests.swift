@@ -61,14 +61,15 @@ final class CursorRenderPlannerTests: XCTestCase {
         XCTAssertTrue(state.isVisible)
     }
 
-    func testScaleMultiplierIsApplied() {
+    func testCursorScaleNeverMovesThePosition() {
         var scaled = settings
         scaled.cursorScale = 1.5
         let samples = [CursorSample(t: 0, x: 10, y: 10)]
         let state = CursorRenderPlanner.state(
             at: .zero, samples: samples, origin: .zero, scaleFactor: 2, settings: scaled
         )
-        XCTAssertEqual(state.position, PixelPoint(x: 30, y: 30))
+        // cursorScale only sizes the sprite; the hotspot stays at 10pt * 2 = 20px.
+        XCTAssertEqual(state.position, PixelPoint(x: 20, y: 20))
     }
 
     func testHighlightAppearsOnlyInsideWindow() {
@@ -162,3 +163,4 @@ final class RecordingConfigurationTests: XCTestCase {
         XCTAssertEqual(decoded, configuration)
     }
 }
+

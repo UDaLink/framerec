@@ -367,10 +367,12 @@ public enum CursorRenderPlanner {
             return .hidden
         }
         let sample = samples[index]
-        let scale = scaleFactor * settings.cursorScale
+        // `scaleFactor` maps points to output pixels. `cursorScale` is a size
+        // preference only: multiplying the coordinates by it moved the pointer
+        // away from the real click point (1.15x put a 4K cursor 300 px off).
         let position = PixelPoint(
-            x: (sample.x - origin.x) * scale,
-            y: (sample.y - origin.y) * scale
+            x: (sample.x - origin.x) * scaleFactor,
+            y: (sample.y - origin.y) * scaleFactor
         )
 
         guard settings.highlightsClicks else {

@@ -98,6 +98,50 @@ Settings and history windows:
 
 Technical frames only; no camera footage or faces are included in this report.
 
+## Round 2 — 2026-12-12 (v0.1.2)
+
+The first user report asked for three changes and reported a fourth problem:
+HUD on by default, global shortcuts, "the picture stutters when I move the mouse",
+and a composited cursor that does not sit on the real pointer.
+
+### Cursor position
+
+Controlled take: the pointer was parked at `(400, 300)` pt, then moved to
+`(1200, 800)` pt and held. Frames pulled from the composed MP4 put the arrow tip
+at `(801, 600)` and `(2400, 1599)` px — within one pixel of the point coordinates
+times 2. Before the fix the same setup drew the pointer at 1.15× the coordinate
+(`(920, 690)` and `(2760, 1840)` px), because `cursorScale` was multiplied into
+the position as well as the sprite.
+
+### HUD and shortcuts
+
+- With a fresh settings file, and with an upgraded one, no floating panel appears
+  while recording; the menu bar indicator still does. The switch in
+  Settings → General remains and turns it back on.
+- `⌃⌥⌘R` posted at the HID tap while idle produced no state change and no log
+  line. Settings now has six tabs — General, Video, Audio, Cursor, Camera, About —
+  and no Shortcuts tab. The Carbon hot-key centre is gone from the binary.
+
+### Capture cadence under mouse movement
+
+| Condition | Frames / second |
+|---|---|
+| 4K display, static, cursor track on | 57.7 |
+| 4K display, synthetic 120 Hz pointer motion | 57.9 |
+| 4K display, 60 fps canvas, HUD on | 57.7 |
+| 4K display, cursor track off | 57.9 |
+
+Encoder side: `writerNotReadyDrops=0`, slowest append 1.4 ms, so the writer is not
+dropping frames. The missing 3.7 % is ScreenCaptureKit delivery on this machine;
+the same number appears with the app's cursor tracker, HUD and encoder all
+disarmed. Remaining timestamp steps are 33 ms (two-frame holds); no gap exceeds
+50 ms.
+
+A constant-frame-rate experiment that repeated the previous frame into each hole
+was **reverted**: VideoToolbox rejected the resulting stream with
+`AVError -11800` on macOS 27. Serialising video and audio appends and counting
+writer refusals stayed in.
+
 ## Known limitations (unchanged or accepted)
 
 - Ad-hoc signing: Gatekeeper still asks for confirmation on first launch.
@@ -105,9 +149,7 @@ Technical frames only; no camera footage or faces are included in this report.
   on macOS 27 the 7-channel spatial input triggers CoreAudio downlink I/O faults
   after about a minute. The downmix keeps the track valid, but the fault storm is
   not something to ship enabled.
-- The composed video keeps the source's variable frame rate (typically 57–60 fps
-  for a 60 Hz panel); there is no frame-rate conversion.
+- ScreenCaptureKit delivers ~57.8 fps for a 60 fps request on this 4K panel; the
+  composed video keeps that cadence (no frame-rate conversion or duplication).
 - Composition is roughly real-time on this machine for 4K takes; a 103 s take needs
   about two minutes.
-- Shortcuts can still be swallowed by an app that owns the same chord; the binding
-  is editable in Settings → Shortcuts.

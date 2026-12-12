@@ -25,8 +25,6 @@ public struct SettingsView: View {
                 .tabItem { Label("Cursor", systemImage: "cursorarrow") }
             CameraSettingsView(model: model)
                 .tabItem { Label("Camera", systemImage: "camera") }
-            ShortcutSettingsView(model: model)
-                .tabItem { Label("Shortcuts", systemImage: "command") }
             AboutSettingsView()
                 .tabItem { Label("About", systemImage: "info.circle") }
         }
@@ -347,57 +345,6 @@ private struct CameraSettingsView: View {
                 }
             }
             .padding(Theme.Spacing.l)
-        }
-    }
-}
-
-// MARK: - Shortcuts
-
-private struct ShortcutSettingsView: View {
-    @Bindable var model: SettingsModel
-    @State private var status: [HotKeyAction: String] = [:]
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-                SettingsSection(
-                    "Global shortcuts",
-                    subtitle: "These work from any app and need no Accessibility permission."
-                ) {
-                    SettingRow("Enable shortcuts") {
-                        Toggle("", isOn: $model.settings.hotKeys.enabled).labelsHidden()
-                    }
-                    RowDivider()
-                    shortcutRow(.recordToggle, spec: $model.settings.hotKeys.recordToggle)
-                    RowDivider()
-                    shortcutRow(.pauseResume, spec: $model.settings.hotKeys.pauseResume)
-                    RowDivider()
-                    shortcutRow(.cancelRecording, spec: $model.settings.hotKeys.cancelRecording)
-                    RowDivider()
-                    shortcutRow(.regionCapture, spec: $model.settings.hotKeys.regionCapture)
-                }
-
-                HStack {
-                    Text("Shortcuts are applied the next time the app launches.")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.tertiaryText)
-                    Spacer()
-                    Button("Restore defaults") {
-                        model.settings.hotKeys = HotKeyBindings()
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                }
-            }
-            .padding(Theme.Spacing.l)
-        }
-    }
-
-    private func shortcutRow(_ action: HotKeyAction, spec: Binding<HotKeySpec>) -> some View {
-        SettingRow(action.displayName, help: status[action] ?? "Click, then press the new combination.") {
-            HotKeyRecorderField(spec: spec) { message in
-                status[action] = message
-            }
-            .frame(width: 130, height: 24)
         }
     }
 }

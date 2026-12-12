@@ -106,8 +106,8 @@ public enum ScreenCaptureError: Error, LocalizedError {
 /// Choices that matter for performance:
 /// - **420v pixel format.** ScreenCaptureKit converts once into a bi-planar
 ///   buffer that VideoToolbox accepts directly, so the encoder never sees BGRA.
-/// - **queueDepth 3.** Enough to absorb a scheduling hiccup, small enough that a
-///   slow consumer shows up as back-pressure instead of latency.
+/// - **queueDepth 5.** Deep enough to survive a compositor hiccup without a
+///   skipped frame, shallow enough that latency stays under ~80 ms.
 /// - **No cursor in pixels by default.** The pointer is recorded as data, which
 ///   keeps the encoded frames stable and lets the compositor restyle it later.
 public final class ScreenCaptureBackend: NSObject, CaptureBackend {
@@ -238,7 +238,7 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
             value: 1,
             timescale: CMTimeScale(max(1, effectiveFrameRate.numerator))
         )
-        streamConfig.queueDepth = 3
+        streamConfig.queueDepth = 5
         streamConfig.showsCursor = configuration.video.burnsCursorIntoPixels
         streamConfig.capturesAudio = configuration.audio.capturesSystemAudio
         streamConfig.sampleRate = configuration.audio.sampleRate

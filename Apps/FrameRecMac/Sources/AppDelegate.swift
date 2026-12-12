@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SwiftUI
 import FrameRecCore
 import FrameRecEngine
@@ -20,14 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var historyWindow: NSWindow?
     private var onboardingWindow: NSWindow?
     private var isStarting = false
-    private var localShortcutMonitor: Any?
 
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         wireStatusItem()
         wireEnvironment()
-        registerHotKeys()
 
         environment.settingsStore.onChange = { [weak self] settings in
             Task { @MainActor in self?.applySettings(settings) }
@@ -149,79 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applySettings(_ settings: AppSettings) {
-        registerHotKeys()
         if !settings.launchAtLogin, LaunchAtLogin.isEnabled {
             LaunchAtLogin.setEnabled(false)
-        }
-    }
-
-    // MARK: - Hot keys
-
-    private func registerHotKeys() {
-        let center = HotKeyCenter.shared
-        center.unregisterAll()
-        let bindings = environment.settings.hotKeys
-        guard bindings.enabled else { return }
-
-        func register(_ spec: HotKeySpec, _ action: @escaping () -> Void) {
-            let registered = center.register(spec) {
-                Task { @MainActor in action() }
-            }
-            FrameRecLog.write("hot key \(spec.displayString) registered=\(registered)")
-        }
-        register(bindings.recordToggle) { [weak self] in self?.toggleRecording() }
-        register(bindings.pauseResume) { [weak self] in self?.togglePause() }
-        register(bindings.cancelRecording) { [weak self] in
-            guard let self else { return }
-            Task { @MainActor in
-                await self.environment.cancel()
-                self.hud.hide()
-            }
-        }
-        register(bindings.regionCapture) { [weak self] in self?.selectRegion() }
-        installLocalShortcutMonitor()
-    }
-
-    /// Carbon hot keys do not fire while FrameRec itself is the active
-    /// application — which happens right after clicking the menu bar item.
-    /// A local monitor keeps the same chords working in that state.
-    private func installLocalShortcutMonitor() {
-        guard localShortcutMonitor == nil else { return }
-        localShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            let code = UInt32(event.keyCode)
-            let bindings = self.environment.settings.hotKeys
-            func carbon(_ flags: NSEvent.ModifierFlags) -> UInt32 {
-                var value: UInt32 = 0
-                if flags.contains(.command) { value |= UInt32(cmdKey) }
-                if flags.contains(.shift) { value |= UInt32(shiftKey) }
-                if flags.contains(.option) { value |= UInt32(optionKey) }
-                if flags.contains(.control) { value |= UInt32(controlKey) }
-                return value
-            }
-            let spec = HotKeySpec(keyCode: code, modifiers: carbon(flags))
-            guard bindings.enabled else { return event }
-            if spec == bindings.recordToggle {
-                self.toggleRecording()
-                return nil
-            }
-            if spec == bindings.pauseResume {
-                self.togglePause()
-                return nil
-            }
-            if spec == bindings.cancelRecording {
-                Task { @MainActor in
-                    await self.environment.cancel()
-                    self.hud.hide()
-                }
-                return nil
-            }
-            if spec == bindings.regionCapture {
-                self.selectRegion()
-                return nil
-            }
-            return event
         }
     }
 
@@ -316,19 +242,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Clicking the menu bar item makes FrameRec the active application, and an
-    /// active application never receives its own Carbon hot keys. Handing focus
-    /// back after a menu-driven start or stop keeps ⌘⇧R working, and is what the
-    /// user wants anyway: they are about to work in another app.
+    /// Clicking the menu bar item makes FrameRec the active application. Handing
+    /// focus back after a menu-driven start or stop is what the user wants
+    /// anyway: they are about to work in another app.
     private func returnFocusToPreviousApp() {
         let hasVisibleWindow = [settingsWindow, historyWindow, onboardingWindow]
             .compactMap { $0 }
             .contains { $0.isVisible }
         guard !hasVisibleWindow else { return }
-        // hide() puts FrameRec into the hidden state, and a hidden application
-        // stops receiving its own Carbon hot keys — which silently killed the
-        // stop shortcut right after a menu-driven start. Deactivating hands the
-        // keyboard back without going hidden.
+        // Deactivate rather than hide: hiding leaves the menu bar item as the
+        // only way back, and a hidden app looks like it quit.
         NSApp.deactivate()
     }
 
@@ -432,7 +355,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.environment.settingsStore.mutate { $0.hasCompletedOnboarding = true }
                 self.onboardingWindow?.close()
                 self.onboardingWindow = nil
-                self.registerHotKeys()
             }
             let window = makeWindow(title: L("Welcome to FrameRec"), rootView: root, size: NSSize(width: 520, height: 440))
             window.styleMask = [.titled, .closable]
