@@ -79,7 +79,10 @@ public final class SettingsModel {
 /// A tiny helper so `ByteCountFormatter` is not sprinkled through the views.
 public enum ByteFormatting {
     public static func string(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        // ByteCountFormatter renders zero as "Zero KB", which reads like a typo
+        // in a settings row that says "0 recordings, Zero KB".
+        guard bytes > 0 else { return "0 KB" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     public static func bitrate(_ bitsPerSecond: Double) -> String {

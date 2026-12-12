@@ -8,6 +8,11 @@ FrameRec 用原生管线录屏——ScreenCaptureKit 采集，VideoToolbox 编�
 
 没有 Electron，没有时间线编辑器，没有账号。
 
+<p align="center">
+  <img src="docs/images/onboarding.png" width="380" alt="FrameRec 权限引导" />
+  <img src="docs/images/settings.png" width="380" alt="FrameRec 设置窗口" />
+</p>
+
 ---
 
 ## 为什么再造一个录屏工具

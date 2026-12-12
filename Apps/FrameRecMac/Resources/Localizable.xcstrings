@@ -513,12 +513,12 @@
         }
       }
     },
-    "FrameRec needs to see your screen to record it. macOS asks once, and the permission survives app updates.": {
+    "FrameRec needs to see your screen to record it. macOS asks once; you can revoke it any time from System Settings.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "FrameRec 需要看到屏幕才能录制。macOS 只会询问一次，且该权限在 App 更新后依然有效。"
+            "value": "FrameRec 需要看到屏幕才能录制。macOS 只会询问一次，之后你可以随时在系统设置里撤销。"
           }
         }
       }

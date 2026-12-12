@@ -9,6 +9,11 @@ immediately and a cursor-composited version seconds later, rendered on the GPU.
 
 No Electron. No editor timeline. No account.
 
+<p align="center">
+  <img src="docs/images/onboarding.png" width="380" alt="FrameRec onboarding, showing the three permissions it asks for" />
+  <img src="docs/images/settings.png" width="380" alt="FrameRec settings, general tab" />
+</p>
+
 ---
 
 ## Why another recorder

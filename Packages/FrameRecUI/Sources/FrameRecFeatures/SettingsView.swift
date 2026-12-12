@@ -97,7 +97,7 @@ private struct GeneralSettingsView: View {
                 }
 
                 SettingsSection("Storage") {
-                    SettingRow("Recordings folder", help: model.settings.recordingsDirectory.path) {
+                    SettingRow("Recordings folder", help: (model.settings.recordingsDirectory.path as NSString).abbreviatingWithTildeInPath) {
                         Button("Choose…") { chooseDirectory() }
                             .buttonStyle(SecondaryButtonStyle())
                     }

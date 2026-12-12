@@ -103,7 +103,7 @@ public enum PermissionKind: String, Sendable, Codable, CaseIterable, Identifiabl
     public var rationale: String {
         switch self {
         case .screenRecording:
-            return "FrameRec needs to see your screen to record it. macOS asks once, and the permission survives app updates."
+            return "FrameRec needs to see your screen to record it. macOS asks once; you can revoke it any time from System Settings."
         case .microphone:
             return "Needed only when you turn on microphone recording."
         case .camera:

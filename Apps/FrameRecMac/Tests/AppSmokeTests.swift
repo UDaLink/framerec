@@ -36,9 +36,17 @@ final class AppSmokeTests: XCTestCase {
 
         let store = SettingsStore(url: directory.appendingPathComponent("settings.json"))
         let model = SettingsModel(store: store, catalog: SystemDeviceCatalog())
+        // Hosting in a real window gives SwiftUI a concrete width; laying the view
+        // out detached makes it warn about negative geometry during the first pass.
         let controller = NSHostingController(rootView: SettingsView(model: model))
-        controller.view.frame = NSRect(x: 0, y: 0, width: 560, height: 560)
-        controller.view.layoutSubtreeIfNeeded()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        window.layoutIfNeeded()
         XCTAssertGreaterThan(controller.view.fittingSize.width, 0)
     }
 
@@ -51,8 +59,14 @@ final class AppSmokeTests: XCTestCase {
         let model = HistoryModel(root: directory) { _ in nil }
         let view = HistoryView(model: model, onExportGIF: { _ in }, onCompose: { _ in })
         let controller = NSHostingController(rootView: view)
-        controller.view.frame = NSRect(x: 0, y: 0, width: 720, height: 520)
-        controller.view.layoutSubtreeIfNeeded()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        window.layoutIfNeeded()
         XCTAssertGreaterThan(controller.view.fittingSize.width, 0)
     }
 }
