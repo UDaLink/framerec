@@ -9,13 +9,14 @@ import FrameRecDesignSystem
 import FrameRecFeatures
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let environment = AppEnvironment.shared
     private let statusItem = StatusItemController()
     private let hud = RecordingHUD()
     private let countdown = CountdownOverlay()
     private let regionOverlay = RegionSelectionOverlay()
     private let camera = CameraWindowController()
+    private let mainMenu = MainMenuController()
 
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
@@ -28,6 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        mainMenu.install(
+            onSettings: { [weak self] in self?.showSettings() },
+            onRecordRegion: { [weak self] in self?.selectRegion() },
+            onOpenFolder: { [weak self] in self?.openRecordingsFolder() },
+            onHistory: { [weak self] in self?.showHistory() }
+        )
         cameraLayout = environment.settings.camera.defaultLayout
         wireStatusItem()
         wireEnvironment()
@@ -102,11 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.hide()
             }
         }
-        statusItem.onOpenFolder = { [weak self] in
-            guard let self else { return }
-            try? FileManager.default.createDirectory(at: self.environment.recordingsDirectory, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(self.environment.recordingsDirectory)
-        }
+        statusItem.onOpenFolder = { [weak self] in self?.openRecordingsFolder() }
         statusItem.onHistory = { [weak self] in self?.showHistory() }
         statusItem.onSettings = { [weak self] in self?.showSettings() }
         statusItem.onQuit = { NSApp.terminate(nil) }
@@ -657,6 +660,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         present(settingsWindow)
     }
 
+    private func openRecordingsFolder() {
+        try? FileManager.default.createDirectory(at: environment.recordingsDirectory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(environment.recordingsDirectory)
+    }
+
     private func showHistory() {
         if historyWindow == nil {
             let model = HistoryModel(
@@ -699,6 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(size)
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.center()
         return window
     }
@@ -706,7 +715,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func present(_ window: NSWindow?) {
         guard let window else { return }
         if !window.isVisible { window.center() }
+        // A status-menu action runs while the menu is still tracking. macOS
+        // discards an activation request made inside that nested event loop, so
+        // an accessory app can show a window that never becomes key and never
+        // gets its own menu bar. Becoming a regular app for the lifetime of the
+        // window fixes both; closing the last window returns to accessory.
+        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak window] in
+            guard let window, window.isVisible else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKey()
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.updateActivationPolicy()
+        }
+    }
+
+    private func updateActivationPolicy() {
+        let hasVisibleWindow = [settingsWindow, historyWindow, onboardingWindow]
+            .compactMap { $0 }
+            .contains { $0.isVisible }
+        NSApp.setActivationPolicy(hasVisibleWindow ? .regular : .accessory)
     }
 }

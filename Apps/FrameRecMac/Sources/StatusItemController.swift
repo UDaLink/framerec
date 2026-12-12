@@ -139,17 +139,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(cameraToggleItem(for: state))
             menu.addItem(cameraLayoutMenu())
         } else {
+            // Recording is the product; camera layouts are secondary. Put the
+            // primary recording actions first so the first click lands on them.
+            menu.addItem(recordMenu())
+            menu.addItem(item(L("Record Region"), #selector(recordRegion)))
+            menu.addItem(.separator())
             menu.addItem(recordCameraMenu())
             menu.addItem(cameraLayoutMenu())
-            menu.addItem(.separator())
-            menu.addItem(recordMenu())
-            menu.addItem(item(L("Record Region…"), #selector(recordRegion)))
         }
 
         menu.addItem(.separator())
         menu.addItem(item(L("Recordings Folder"), #selector(openFolder)))
-        menu.addItem(item(L("History…"), #selector(showHistory)))
-        menu.addItem(item(L("Settings…"), #selector(showSettings)))
+        menu.addItem(item(L("History"), #selector(showHistory)))
+        menu.addItem(item(L("Settings"), #selector(showSettings)))
         menu.addItem(.separator())
         menu.addItem(item(L("Quit FrameRec"), #selector(quit)))
     }
@@ -159,15 +161,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .idle:
             return L("Ready")
         case .preparing:
-            return L("Preparing…")
+            return L("Preparing")
         case .countingDown(let remaining):
-            return String(format: L("Starting in %d…"), remaining)
+            return String(format: L("Starting in %d"), remaining)
         case .recording:
             return L("Recording") + " " + environment.elapsed.clockString
         case .paused:
             return L("Paused at") + " " + environment.elapsed.clockString
         case .stopping, .finalizing:
-            return L("Writing file…")
+            return L("Writing file")
         case .finished:
             return L("Saved")
         case .failed(let error):
@@ -285,13 +287,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .small: return L("Small")
         case .medium: return L("Medium")
         case .large: return L("Large")
-        case .custom: return L("Custom…")
+        case .custom: return L("Custom Size")
         }
     }
 
     private func customSizeTitle() -> String {
-        guard let ratio = camera.settings.sizeRatio(for: camera.layout) else { return L("Custom…") }
-        return String(format: L("Custom… (%d%%)"), Int((ratio * 100).rounded()))
+        guard let ratio = camera.settings.sizeRatio(for: camera.layout) else { return L("Custom Size") }
+        return String(format: L("Custom Size (%d%%)"), Int((ratio * 100).rounded()))
     }
 
     // MARK: - Record menu

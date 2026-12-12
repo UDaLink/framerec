@@ -4,6 +4,33 @@ All notable changes to FrameRec are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] — 2026-12-12
+
+A menu-bar polish pass driven by real-device testing.
+
+### Fixed
+
+- Opening Settings, History or onboarding no longer leaves FrameRec as an
+  accessory app with no working menu bar. FrameRec becomes active for the
+  lifetime of the window and returns to menu-bar-only mode when the last window
+  closes
+- The application now has a complete main menu (FrameRec, File, Edit, Window,
+  Help) instead of only the application name. Settings, History and region
+  recording are reachable from it
+- Menu titles no longer use an ellipsis: `Record Region…`, `History…`,
+  `Settings…` and `Custom…` now read `Record Region`, `History`, `Settings` and
+  `Custom Size`. The old labels were widely mistaken for truncated text
+- System-injected Edit menu items such as dictation and emoji carry shortcuts;
+  they are hidden so FrameRec keeps its no-shortcut promise
+
+### Changed
+
+- The status menu puts **Record** and **Record Region** above the camera items;
+  **Record Camera** and **Camera Layout** moved below the divider. Recording is
+  the primary action, camera layouts are secondary
+- Settings and History temporarily show a Dock icon while open; it disappears
+  when the last window closes
+
 ## [0.2.0] — 2026-12-12
 
 The camera becomes part of the screen instead of a post-production layer.
