@@ -68,6 +68,36 @@ final class FakeCapture: CaptureBackend {
     }
 }
 
+final class FakeMicrophone: AudioFrameSource {
+    private(set) var startCount = 0
+    private(set) var stopCount = 0
+    private var handler: ((AudioFrame) -> Void)?
+    private var lastHandler: ((AudioFrame) -> Void)?
+
+    func start(settings: AudioSettings, handler: @escaping (AudioFrame) -> Void) throws {
+        startCount += 1
+        self.handler = handler
+        self.lastHandler = handler
+    }
+
+    func stop() {
+        stopCount += 1
+        handler = nil
+    }
+
+    func emit(at timestamp: FrameTimestamp) {
+        lastHandler?(AudioFrame(
+            timing: timestamp,
+            track: .microphone,
+            sampleRate: 48_000,
+            channelCount: 2,
+            buffer: DummyBuffer()
+        ))
+    }
+
+    var level: Double { 0 }
+}
+
 final class FakeSink: MediaSink, FragmentReporting {
     private(set) var videoTimings: [FrameTimestamp] = []
     private(set) var audioTimings: [(AudioTrackKind, FrameTimestamp)] = []
@@ -104,10 +134,10 @@ final class FakeSink: MediaSink, FragmentReporting {
         if let finishError { throw finishError }
         finished = true
         try FileManager.default.createDirectory(at: layout.directory, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: layout.rawVideoURL.path, contents: Data(count: 1024))
+        FileManager.default.createFile(atPath: layout.videoURL.path, contents: Data(count: 1024))
         return RecordingArtifact(
             sessionID: UUID(),
-            rawVideoURL: layout.rawVideoURL,
+            videoURL: layout.videoURL,
             manifestURL: layout.manifestURL,
             duration: videoTimings.last ?? .zero,
             byteSize: 1024,
@@ -123,19 +153,6 @@ final class FakeSink: MediaSink, FragmentReporting {
     var currentByteSize: Int64 { byteSize }
 }
 
-final class FakeCompositor: Compositor {
-    private(set) var requests: [CompositionRequest] = []
-    var error: Error?
-
-    func compose(_ request: CompositionRequest, progress: (@Sendable (Double) -> Void)?) async throws {
-        if let error { throw error }
-        requests.append(request)
-        progress?(0.5)
-        FileManager.default.createFile(atPath: request.outputURL.path, contents: Data(count: 2048))
-        progress?(1.0)
-    }
-}
-
 // MARK: - Fixtures
 
 final class CoordinatorFixture {
@@ -143,7 +160,7 @@ final class CoordinatorFixture {
     let clock = FakeClock()
     let permissions = FakePermissions()
     let capture = FakeCapture()
-    let compositor = FakeCompositor()
+    let microphone = FakeMicrophone()
     private(set) var sink: FakeSink!
 
     init(root: URL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)) {
@@ -159,8 +176,7 @@ final class CoordinatorFixture {
                 self.sink = sink
                 return sink
             },
-            makeCursorRecorder: { nil },
-            compositor: compositor,
+            makeMicrophone: { self.microphone },
             permissions: permissions,
             clock: clock,
             recordingsRoot: root
@@ -173,7 +189,7 @@ final class CoordinatorFixture {
             source: .display(DisplayIdentifier(rawValue: 1)),
             countdownSeconds: countdown
         )
-        configuration.cursor.recordsCursorTrack = false
+        configuration.cursor.mode = .native
         configuration.audio.capturesMicrophone = false
         return configuration
     }
@@ -294,25 +310,111 @@ final class RecordingCoordinatorTests: XCTestCase {
         }
     }
 
-    func testComposeMovesRawCopyIntoSubfolder() async throws {
-        let coordinator = fixture.makeCoordinator()
+    func testAudioDisabledAtStartNeverReachesSink() async throws {
         var configuration = fixture.configuration()
-        configuration.output.keepsRawCopy = true
+        configuration.audio.capturesSystemAudio = false
+        configuration.audio.capturesMicrophone = false
+        let coordinator = fixture.makeCoordinator()
         try await coordinator.start(configuration: configuration)
-        fixture.capture.emitVideo(at: .zero)
-        fixture.capture.emitVideo(at: FrameTimestamp(seconds: 0.016))
-        let raw = try await coordinator.stop()
 
-        let composed = try await coordinator.compose(artifact: raw)
-        XCTAssertNotNil(composed.composedVideoURL)
-        XCTAssertEqual(fixture.compositor.requests.count, 1)
+        fixture.capture.emitVideo(at: FrameTimestamp(seconds: 0))
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 1))
 
-        let layout = RecordingSessionLayout(
-            directory: raw.rawVideoURL.deletingLastPathComponent(),
-            stem: raw.rawVideoURL.deletingPathExtension().lastPathComponent
-        )
-        XCTAssertTrue(FileManager.default.fileExists(atPath: layout.archivedRawVideoURL().path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: raw.rawVideoURL.path))
+        _ = try await coordinator.stop()
+        XCTAssertTrue(fixture.sink.audioTimings.isEmpty)
+        XCTAssertEqual(fixture.microphone.startCount, 0)
+        XCTAssertEqual(coordinator.audioRoute.system.isEnabled, false)
+        XCTAssertEqual(coordinator.audioRoute.system.framesWritten, 0)
+        XCTAssertGreaterThan(coordinator.audioRoute.system.framesDropped, 0)
+    }
+
+    func testLiveSystemAudioOffDropsEveryLaterFrame() async throws {
+        var configuration = fixture.configuration()
+        configuration.audio.capturesSystemAudio = true
+        let coordinator = fixture.makeCoordinator()
+        try await coordinator.start(configuration: configuration)
+
+        fixture.capture.emitVideo(at: FrameTimestamp(seconds: 0))
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 1))
+        XCTAssertEqual(fixture.sink.audioTimings.count, 1)
+
+        coordinator.setSystemAudioEnabled(false)
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 1.1))
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 1.2))
+
+        XCTAssertEqual(fixture.sink.audioTimings.count, 1)
+        XCTAssertEqual(coordinator.audioRoute.system.framesWritten, 1)
+        XCTAssertEqual(coordinator.audioRoute.system.framesDropped, 2)
+        XCTAssertEqual(coordinator.audioRoute.events.last?.track, .system)
+        XCTAssertEqual(coordinator.audioRoute.events.last?.isEnabled, false)
+
+        let artifact = try await coordinator.stop()
+        let manifest = try SessionStore().read(from: artifact.manifestURL)
+        XCTAssertEqual(manifest.audioRoute?.system.framesWritten, 1)
+        XCTAssertEqual(manifest.audioRoute?.system.framesDropped, 2)
+    }
+
+    func testLiveMicrophoneOffStopsSourceBeforeGateDropsFrames() async throws {
+        var configuration = fixture.configuration()
+        configuration.audio.capturesMicrophone = true
+        let coordinator = fixture.makeCoordinator()
+        try await coordinator.start(configuration: configuration)
+        XCTAssertEqual(fixture.microphone.startCount, 1)
+
+        fixture.capture.emitVideo(at: FrameTimestamp(seconds: 0))
+        fixture.microphone.emit(at: FrameTimestamp(seconds: 1))
+        XCTAssertEqual(fixture.sink.audioTimings.count, 1)
+
+        let handler = fixture.microphone
+        try coordinator.setMicrophoneEnabled(false)
+        XCTAssertEqual(fixture.microphone.stopCount, 1)
+        XCTAssertEqual(coordinator.audioRoute.microphone.isEnabled, false)
+        // Even a callback captured just before AVAudioEngine returned must not
+        // reach the writer after the gate closed.
+        handler.emit(at: FrameTimestamp(seconds: 1.1))
+        XCTAssertEqual(fixture.sink.audioTimings.count, 1)
+        XCTAssertGreaterThan(coordinator.audioRoute.microphone.framesDropped, 0)
+    }
+
+    func testSystemAudioReenableWritesAgain() async throws {
+        var configuration = fixture.configuration()
+        configuration.audio.capturesSystemAudio = false
+        let coordinator = fixture.makeCoordinator()
+        try await coordinator.start(configuration: configuration)
+
+        fixture.capture.emitVideo(at: FrameTimestamp(seconds: 0))
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 1))
+        XCTAssertTrue(fixture.sink.audioTimings.isEmpty)
+
+        coordinator.setSystemAudioEnabled(true)
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 2))
+        XCTAssertEqual(fixture.sink.audioTimings.count, 1)
+        XCTAssertEqual(coordinator.audioRoute.system.framesWritten, 1)
+
+        coordinator.setSystemAudioEnabled(false)
+        fixture.capture.emitAudio(at: FrameTimestamp(seconds: 3))
+        XCTAssertEqual(fixture.sink.audioTimings.count, 1)
+        XCTAssertEqual(coordinator.audioRoute.events.map(\.isEnabled), [true, false])
+    }
+
+    func testMicrophoneReenableStartsTrackAgain() async throws {
+        var configuration = fixture.configuration()
+        configuration.audio.capturesMicrophone = false
+        let coordinator = fixture.makeCoordinator()
+        try await coordinator.start(configuration: configuration)
+        XCTAssertEqual(fixture.microphone.startCount, 0)
+
+        try coordinator.setMicrophoneEnabled(true)
+        XCTAssertEqual(fixture.microphone.startCount, 1)
+        fixture.capture.emitVideo(at: FrameTimestamp(seconds: 0))
+        fixture.microphone.emit(at: FrameTimestamp(seconds: 1))
+
+        try coordinator.setMicrophoneEnabled(false)
+        try coordinator.setMicrophoneEnabled(true)
+        XCTAssertEqual(fixture.microphone.startCount, 2)
+        fixture.microphone.emit(at: FrameTimestamp(seconds: 2))
+        XCTAssertEqual(fixture.sink.audioTimings.count, 2)
+        XCTAssertEqual(coordinator.audioRoute.microphone.framesWritten, 2)
     }
 
     func testVideoFormatUsesPolicyBitrate() async throws {
@@ -394,7 +496,7 @@ final class RecoveryScannerTests: XCTestCase {
             videoTrack: VideoTrackRecord(codec: .h264, pixelSize: PixelSize(width: 1920, height: 1080), frameRate: .fps60, averageBitrate: 16_000_000),
             fragments: [FragmentRecord(index: 0, byteOffset: 0, duration: FrameTimestamp(seconds: 3), videoFrames: 180, audioFrames: 0)],
             stats: RecordingStats(encodedFrames: 180, duration: FrameTimestamp(seconds: 3)),
-            rawVideoFilename: layout.rawVideoURL.lastPathComponent
+            rawVideoFilename: layout.videoURL.lastPathComponent
         )
         try SessionStore().write(manifest, to: layout.manifestURL)
 
@@ -404,7 +506,7 @@ final class RecoveryScannerTests: XCTestCase {
         XCTAssertEqual(found.first?.lastKnownDuration, FrameTimestamp(seconds: 3))
 
         let artifact = try scanner.recover(found[0])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: artifact.rawVideoURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: artifact.videoURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: layout.partialVideoURL.path))
 
         let recovered = try SessionStore().read(from: artifact.manifestURL)
@@ -434,7 +536,7 @@ final class RecoveryScannerTests: XCTestCase {
                 frameRate: .fps60
             ),
             videoTrack: VideoTrackRecord(codec: .h264, pixelSize: PixelSize(width: 1920, height: 1080), frameRate: .fps60, averageBitrate: 16_000_000),
-            rawVideoFilename: layout.rawVideoURL.lastPathComponent
+            rawVideoFilename: layout.videoURL.lastPathComponent
         )
         try SessionStore().write(manifest, to: layout.manifestURL)
 

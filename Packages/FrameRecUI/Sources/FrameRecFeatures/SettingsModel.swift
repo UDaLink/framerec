@@ -28,6 +28,7 @@ public final class SettingsModel {
     private let catalog: DeviceCatalog
     private let library: RecordingLibrary
     private var isLoading = true
+    private var settingsObserver: NSObjectProtocol?
 
     public init(
         store: SettingsStore,
@@ -39,8 +40,24 @@ public final class SettingsModel {
         self.library = library
         self.settings = store.settings
         self.isLoading = false
+        self.settingsObserver = NotificationCenter.default.addObserver(
+            forName: SettingsStore.didChangeNotification,
+            object: store,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.isLoading else { return }
+            self.isLoading = true
+            self.settings = store.settings
+            self.isLoading = false
+        }
         refreshDevices()
         refreshLibraryStats()
+    }
+
+    deinit {
+        if let settingsObserver {
+            NotificationCenter.default.removeObserver(settingsObserver)
+        }
     }
 
     public func refreshDevices() {
@@ -68,7 +85,6 @@ public final class SettingsModel {
         settings.video = configuration.video
         settings.cursor = configuration.cursor
         settings.audio.capturesMicrophone = configuration.audio.capturesMicrophone
-        settings.output.autoComposesCursorTrack = configuration.output.autoComposesCursorTrack
     }
 
     private func objectWillChangeSend() {

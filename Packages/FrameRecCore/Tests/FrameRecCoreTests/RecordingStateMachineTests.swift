@@ -5,7 +5,7 @@ final class RecordingStateMachineTests: XCTestCase {
     private func artifact(duration: FrameTimestamp = FrameTimestamp(seconds: 12)) -> RecordingArtifact {
         RecordingArtifact(
             sessionID: UUID(),
-            rawVideoURL: URL(fileURLWithPath: "/tmp/a.mp4"),
+            videoURL: URL(fileURLWithPath: "/tmp/a.mp4"),
             manifestURL: URL(fileURLWithPath: "/tmp/recording.json"),
             duration: duration,
             byteSize: 1_000,

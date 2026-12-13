@@ -1,110 +1,84 @@
 import XCTest
 @testable import FrameRecCore
 
-final class CursorTrackTests: XCTestCase {
-    func testRoundTrip() {
-        let samples = [
-            CursorSample(t: 0, x: 10, y: 20),
-            CursorSample(t: 16, x: 11, y: 21, visible: false),
-            CursorSample(t: 33, x: 12, y: 22, button: .left)
-        ]
-        let data = CursorTrackCodec.encode(samples)
-        XCTAssertEqual(data.filter { $0 == 0x0A }.count, 3)
-        XCTAssertEqual(CursorTrackCodec.decode(data), samples)
-    }
-
-    func testTruncatedLineIsIgnored() {
-        let samples = [CursorSample(t: 0, x: 1, y: 2), CursorSample(t: 16, x: 3, y: 4)]
-        var data = CursorTrackCodec.encode(samples)
-        // Simulate a crash mid-write: half a JSON object at the end.
-        data.append(contentsOf: Array(#"{"t":32,"x":5"#.utf8))
-        let decoded = CursorTrackCodec.decode(data)
-        XCTAssertEqual(decoded, samples)
-    }
-
-    func testBinarySearchReturnsFloorSample() {
-        let samples = (0..<10).map { CursorSample(t: Int64($0 * 10), x: 0, y: 0) }
-        XCTAssertEqual(CursorTrackCodec.index(of: FrameTimestamp(milliseconds: 0), in: samples), 0)
-        XCTAssertEqual(CursorTrackCodec.index(of: FrameTimestamp(milliseconds: 34), in: samples), 3)
-        XCTAssertEqual(CursorTrackCodec.index(of: FrameTimestamp(milliseconds: 35), in: samples), 3)
-        XCTAssertEqual(CursorTrackCodec.index(of: FrameTimestamp(milliseconds: 1_000), in: samples), 9)
-        XCTAssertNil(CursorTrackCodec.index(of: FrameTimestamp(milliseconds: -1), in: samples))
-        XCTAssertNil(CursorTrackCodec.index(of: .zero, in: []))
-    }
-
-    func testEmptyTrackEncodesToEmptyData() {
-        XCTAssertEqual(CursorTrackCodec.encode([]), Data())
-        XCTAssertEqual(CursorTrackCodec.decode(Data()), [])
-    }
-}
-
-final class CursorRenderPlannerTests: XCTestCase {
+final class ClickHighlightPlannerTests: XCTestCase {
     private let settings = CursorSettings(
-        recordsCursorTrack: true,
-        highlightsClicks: true,
-        cursorScale: 1.0,
+        mode: .enhanced,
         clickHighlightRadius: 30,
         clickHighlightDuration: FrameTimestamp(milliseconds: 500)
     )
 
     func testPositionMapsFromPointsToPixels() {
-        let samples = [CursorSample(t: 0, x: 100, y: 50)]
-        let state = CursorRenderPlanner.state(
-            at: FrameTimestamp(milliseconds: 0),
-            samples: samples,
+        let clicks = [ClickHighlight(timestamp: .zero, position: PixelPoint(x: 100, y: 50), button: .left)]
+        let rings = ClickHighlightPlanner.rings(
+            at: FrameTimestamp(milliseconds: 100),
+            clicks: clicks,
             origin: PixelPoint(x: 20, y: 10),
             scaleFactor: 2,
-            settings: settings
+            settings: settings,
+            outputSize: PixelSize(width: 400, height: 300)
         )
+        XCTAssertEqual(rings.count, 1)
         // (100-20)*2 = 160, (50-10)*2 = 80
-        XCTAssertEqual(state.position, PixelPoint(x: 160, y: 80))
-        XCTAssertTrue(state.isVisible)
+        XCTAssertEqual(rings.first?.position, PixelPoint(x: 160, y: 80))
+        XCTAssertGreaterThan(rings.first?.opacity ?? 0, 0)
     }
 
-    func testCursorScaleNeverMovesThePosition() {
-        var scaled = settings
-        scaled.cursorScale = 1.5
-        let samples = [CursorSample(t: 0, x: 10, y: 10)]
-        let state = CursorRenderPlanner.state(
-            at: .zero, samples: samples, origin: .zero, scaleFactor: 2, settings: scaled
+    func testClickFadesAndExpires() {
+        let clicks = [ClickHighlight(timestamp: .zero, position: PixelPoint(x: 10, y: 10), button: .left)]
+        let early = ClickHighlightPlanner.rings(
+            at: FrameTimestamp(milliseconds: 10), clicks: clicks, origin: .zero, scaleFactor: 1, settings: settings
         )
-        // cursorScale only sizes the sprite; the hotspot stays at 10pt * 2 = 20px.
-        XCTAssertEqual(state.position, PixelPoint(x: 20, y: 20))
+        let late = ClickHighlightPlanner.rings(
+            at: FrameTimestamp(milliseconds: 480), clicks: clicks, origin: .zero, scaleFactor: 1, settings: settings
+        )
+        let expired = ClickHighlightPlanner.rings(
+            at: FrameTimestamp(milliseconds: 600), clicks: clicks, origin: .zero, scaleFactor: 1, settings: settings
+        )
+        XCTAssertGreaterThan(early.first?.opacity ?? 0, late.first?.opacity ?? 0)
+        XCTAssertTrue(expired.isEmpty)
     }
 
-    func testHighlightAppearsOnlyInsideWindow() {
-        let samples = [
-            CursorSample(t: 0, x: 10, y: 10),
-            CursorSample(t: 200, x: 10, y: 10, button: .left),
-            CursorSample(t: 240, x: 12, y: 10)
+    func testNativeModeDoesNotDrawAnything() {
+        var native = settings
+        native.mode = .native
+        let clicks = [ClickHighlight(timestamp: .zero, position: PixelPoint(x: 10, y: 10), button: .left)]
+        XCTAssertTrue(ClickHighlightPlanner.rings(
+            at: FrameTimestamp(milliseconds: 100), clicks: clicks, origin: .zero, scaleFactor: 1, settings: native
+        ).isEmpty)
+    }
+
+    func testClickOutsideRegionIsDropped() {
+        let clicks = [ClickHighlight(timestamp: .zero, position: PixelPoint(x: 500, y: 500), button: .left)]
+        let rings = ClickHighlightPlanner.rings(
+            at: FrameTimestamp(milliseconds: 100),
+            clicks: clicks,
+            origin: .zero,
+            scaleFactor: 1,
+            settings: settings,
+            outputSize: PixelSize(width: 200, height: 200)
+        )
+        XCTAssertTrue(rings.isEmpty)
+    }
+
+    func testPruneKeepsOnlyLiveClicks() {
+        let clicks = [
+            ClickHighlight(timestamp: .zero, position: .zero, button: .left),
+            ClickHighlight(timestamp: FrameTimestamp(milliseconds: 400), position: .zero, button: .left)
         ]
-        let during = CursorRenderPlanner.state(
-            at: FrameTimestamp(milliseconds: 300), samples: samples, origin: .zero, scaleFactor: 1, settings: settings
-        )
-        XCTAssertEqual(during.activeHighlights.count, 1)
-        XCTAssertEqual(during.activeHighlights.first?.button, .left)
-
-        let after = CursorRenderPlanner.state(
-            at: FrameTimestamp(milliseconds: 900), samples: samples, origin: .zero, scaleFactor: 1, settings: settings
-        )
-        XCTAssertTrue(after.activeHighlights.isEmpty)
+        let kept = ClickHighlightPlanner.prune(clicks, at: FrameTimestamp(milliseconds: 600), settings: settings)
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(kept.first?.timestamp, FrameTimestamp(milliseconds: 400))
     }
 
-    func testClicklessSamplesProduceNoHighlights() {
-        let samples = (0..<5).map { CursorSample(t: Int64($0 * 16), x: 1, y: 1) }
-        let state = CursorRenderPlanner.state(
-            at: FrameTimestamp(milliseconds: 64), samples: samples, origin: .zero, scaleFactor: 1, settings: settings
-        )
-        XCTAssertTrue(state.activeHighlights.isEmpty)
-    }
-
-    func testHiddenCursorStillReportsPosition() {
-        let samples = [CursorSample(t: 0, x: 5, y: 5, visible: false)]
-        let state = CursorRenderPlanner.state(
-            at: .zero, samples: samples, origin: .zero, scaleFactor: 1, settings: settings
-        )
-        XCTAssertFalse(state.isVisible)
-        XCTAssertEqual(state.position, PixelPoint(x: 5, y: 5))
+    func testSettingsMigrationFromCursorTrackEra() throws {
+        let legacy = """
+        {"recordsCursorTrack":true,"highlightsClicks":true,"cursorScale":1.15,
+         "clickHighlightRadius":34,"clickHighlightDuration":{"nanoseconds":520000000}}
+        """
+        let decoded = try JSONDecoder().decode(CursorSettings.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.mode, .native)
+        XCTAssertEqual(decoded.clickHighlightRadius, 34)
     }
 }
 
@@ -114,13 +88,6 @@ final class RecordingConfigurationTests: XCTestCase {
         configuration.audio.capturesMicrophone = false
         configuration.audio.voiceProcessingEnabled = true
         XCTAssertFalse(configuration.normalised().audio.voiceProcessingEnabled)
-    }
-
-    func testBurningCursorDisablesDataTrack() {
-        var configuration = RecordingConfiguration(source: .display(DisplayIdentifier(rawValue: 1)))
-        configuration.video.burnsCursorIntoPixels = true
-        configuration.cursor.recordsCursorTrack = true
-        XCTAssertFalse(configuration.normalised().cursor.recordsCursorTrack)
     }
 
     func testValidationRejectsEmptyRegion() {

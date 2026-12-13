@@ -22,7 +22,7 @@ with no post composite.
 The camera is an always-on-top `NSPanel` owned by `FrameRecCamera`, backed by an
 `AVCaptureVideoPreviewLayer` and an `AVCaptureSession`. ScreenCaptureKit captures the
 display, so the camera window is captured in place. There is no camera track, no
-camera file, and no camera pass in `MetalCursorCompositor`.
+camera file, and no camera post-production pass.
 
 `CameraSettings` and `CameraGeometry` stay in Core because layout, sizing, aspect
 ratio, and drag-resize clamping are platform-neutral. The panel, preview session, and

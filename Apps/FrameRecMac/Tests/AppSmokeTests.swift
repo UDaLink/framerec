@@ -50,6 +50,31 @@ final class AppSmokeTests: XCTestCase {
         XCTAssertGreaterThan(controller.view.fittingSize.width, 0)
     }
 
+    /// The menu bar can change system audio and microphone while the settings
+    /// window is open. The window must pick that change up instead of writing
+    /// its stale copy back on the next unrelated edit.
+    func testSettingsModelObservesExternalAudioChanges() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("framerec-settings-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let store = SettingsStore(url: directory.appendingPathComponent("settings.json"))
+        let model = SettingsModel(store: store, catalog: SystemDeviceCatalog())
+
+        store.mutate {
+            $0.audio.capturesSystemAudio = true
+            $0.audio.capturesMicrophone = false
+        }
+        XCTAssertTrue(model.settings.audio.capturesSystemAudio)
+        XCTAssertFalse(model.settings.audio.capturesMicrophone)
+
+        model.settings.cursor.mode = .enhanced
+        XCTAssertEqual(store.settings.cursor.mode, .enhanced)
+        XCTAssertTrue(store.settings.audio.capturesSystemAudio)
+        XCTAssertFalse(store.settings.audio.capturesMicrophone)
+    }
+
     func testHistoryViewHostsWithoutCrashing() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("framerec-history-\(UUID().uuidString)", isDirectory: true)
@@ -57,7 +82,7 @@ final class AppSmokeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let model = HistoryModel(root: directory) { _ in nil }
-        let view = HistoryView(model: model, onExportGIF: { _ in }, onCompose: { _ in })
+        let view = HistoryView(model: model, onExportGIF: { _ in })
         let controller = NSHostingController(rootView: view)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 520),

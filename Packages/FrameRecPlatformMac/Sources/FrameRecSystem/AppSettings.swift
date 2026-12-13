@@ -7,7 +7,7 @@ import FrameRecCore
 /// settings file that silently changes shape is how apps lose their users'
 /// configuration during an update.
 public struct AppSettings: Codable, Sendable, Equatable {
-    public static let currentSchema = 1
+    public static let currentSchema = 2
 
     public var schema: Int
     public var preset: RecordingPreset
@@ -90,6 +90,13 @@ public struct AppSettings: Codable, Sendable, Equatable {
 /// Loads and saves `AppSettings`, and fails soft: a corrupt file is replaced by
 /// defaults rather than blocking launch.
 public final class SettingsStore {
+    /// Posted after every accepted mutation, including changes made from the
+    /// menu bar while the settings window is open. The settings window listens
+    /// so an unrelated edit cannot write a stale copy back over the change.
+    public static let didChangeNotification = Notification.Name(
+        "io.github.udalink.FrameRec.SettingsStoreDidChange"
+    )
+
     public private(set) var settings: AppSettings
     public var onChange: ((AppSettings) -> Void)?
 
@@ -108,8 +115,15 @@ public final class SettingsStore {
 
         if loadImmediately, let data = try? Data(contentsOf: url),
            let decoded = try? decoder.decode(AppSettings.self, from: data),
-           decoded.schema == AppSettings.currentSchema {
-            self.settings = decoded
+           decoded.schema > 0, decoded.schema <= AppSettings.currentSchema {
+            if decoded.schema < AppSettings.currentSchema {
+                var migrated = decoded
+                migrated.schema = AppSettings.currentSchema
+                self.settings = migrated
+                save()
+            } else {
+                self.settings = decoded
+            }
         } else {
             self.settings = AppSettings()
         }
@@ -122,12 +136,14 @@ public final class SettingsStore {
         settings = copy
         save()
         onChange?(settings)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
     public func reset() {
         settings = AppSettings()
         save()
         onChange?(settings)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
     public func save() {

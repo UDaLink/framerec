@@ -1,7 +1,11 @@
 # ADR-0006: The cursor is recorded as data, not burned into pixels
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0010](0010-native-cursor-at-capture.md)
 - **Date**: 2026-12-12
+
+> **Superseded.** v0.3.0 writes the native pointer at capture time and removes the
+> cursor track, the composition pass, and the raw copy. The reasoning below is kept
+> for history; see ADR-0010 for the current design.
 
 ## Context
 

@@ -32,6 +32,27 @@ public final class RecordingCoordinator {
         return publishedStatistics
     }
 
+    /// The state the menu should display right now, including live toggles.
+    public var isSystemAudioEnabled: Bool {
+        pipelineLock.lock()
+        defer { pipelineLock.unlock() }
+        return audioRuntime[.system]?.isEnabled ?? false
+    }
+
+    public var isMicrophoneEnabled: Bool {
+        pipelineLock.lock()
+        defer { pipelineLock.unlock() }
+        return audioRuntime[.microphone]?.isEnabled ?? false
+    }
+
+    /// A consistent snapshot for diagnostics and the manifest. Callers never
+    /// see one track updated and the other still old.
+    public var audioRoute: AudioRouteRecord {
+        pipelineLock.lock()
+        defer { pipelineLock.unlock() }
+        return audioRouteLocked()
+    }
+
     // MARK: Dependencies
 
     private let deps: RecordingDependencies
@@ -41,9 +62,7 @@ public final class RecordingCoordinator {
     private var machine = RecordingStateMachine()
     private var capture: CaptureBackend?
     private var sink: MediaSink?
-    private var cursorRecorder: CursorTrackRecorder?
     private var microphone: AudioFrameSource?
-    private var cursorSummary: CursorTrackSummary?
     private var layout: RecordingSessionLayout?
     private var manifest: RecordingManifest?
     private var statsTimer: DispatchSourceTimer?
@@ -56,12 +75,37 @@ public final class RecordingCoordinator {
     private var isPaused = false
     private var audioGateOpen = true
     private var pendingAudio: [AudioFrame] = []
+    /// The live route is deliberately separate from `configuration`: the
+    /// manifest keeps the take's final intent while the capture queue needs an
+    /// immediate answer. Counters live next to the gate so "off" cannot mean
+    /// "off except for the last few buffers".
+    private var audioRuntime: [AudioTrackKind: AudioTrackRuntime] = [
+        .system: AudioTrackRuntime(isEnabled: true),
+        .microphone: AudioTrackRuntime(isEnabled: false)
+    ]
+    private var audioEvents: [AudioTrackEvent] = []
     private let bitrateMeter = ValueBox(BitrateMeter())
 
     // MARK: Statistics (guarded separately so the HUD never waits on the codec)
 
     private let statsLock = NSLock()
     private var publishedStatistics: RecordingStats = .zero
+
+    private struct AudioTrackRuntime {
+        var isEnabled: Bool
+        var framesWritten: UInt64 = 0
+        var framesDropped: UInt64 = 0
+        var changedAt: FrameTimestamp?
+
+        var record: AudioTrackCaptureState {
+            AudioTrackCaptureState(
+                isEnabled: isEnabled,
+                framesWritten: framesWritten,
+                framesDropped: framesDropped,
+                changedAt: changedAt
+            )
+        }
+    }
 
     public init(dependencies: RecordingDependencies) {
         self.deps = dependencies
@@ -149,8 +193,7 @@ public final class RecordingCoordinator {
                     bitrate: $0.bitrate
                 )
             },
-            cursorTrackFilename: config.cursor.recordsCursorTrack ? layout.cursorTrackURL.lastPathComponent : nil,
-            rawVideoFilename: layout.rawVideoURL.lastPathComponent
+            rawVideoFilename: layout.videoURL.lastPathComponent
         )
         manifest.stats = .zero
         self.manifest = manifest
@@ -158,7 +201,7 @@ public final class RecordingCoordinator {
 
         // Capture spins up before the countdown so its ~300 ms startup hides
         // behind 3-2-1 instead of showing up as a stutter on frame one.
-        try await startCaptureStream(captureBackend, config: config)
+        try await startCaptureStream(captureBackend)
 
         if config.countdownSeconds > 0 {
             try transition(.beginCountdown(remaining: config.countdownSeconds), now: deps.clock.now())
@@ -192,8 +235,8 @@ public final class RecordingCoordinator {
         try? transition(.resume, now: deps.clock.now())
     }
 
-    /// Stops capture and closes the file. Returns the cursor-free original;
-    /// call `compose(artifact:)` afterwards for the share-ready version.
+    /// Stops capture and closes the file. The returned artifact is final:
+    /// cursor and click work already happened in the capture pipeline.
     @discardableResult
     public func stop() async throws -> RecordingArtifact {
         guard state == .recording || state == .paused else {
@@ -205,8 +248,6 @@ public final class RecordingCoordinator {
 
         await capture?.stop()
         capture = nil
-        if let recorder = cursorRecorder { cursorSummary = recorder.stop() }
-        cursorRecorder = nil
         microphone?.stop()
         microphone = nil
 
@@ -240,11 +281,11 @@ public final class RecordingCoordinator {
             throw mapped
         }
 
-        var finalArtifact = artifact
-        finalArtifact.cursorTrackURL = cursorSummary?.url
+        let finalArtifact = artifact
 
         manifest.status = .finalized
         manifest.finishedAt = Date()
+        manifest.audioRoute = audioRoute
         manifest.stats.duration = finalArtifact.duration
         manifest.stats.bytesWritten = finalArtifact.byteSize
         manifest.stats.capturedFrames = statistics.capturedFrames
@@ -268,8 +309,6 @@ public final class RecordingCoordinator {
         stopStatisticsTimer()
         await capture?.stop()
         capture = nil
-        _ = cursorRecorder?.stop()
-        cursorRecorder = nil
         microphone?.stop()
         microphone = nil
         sink?.cancel()
@@ -293,78 +332,13 @@ public final class RecordingCoordinator {
         self.manifest = nil
     }
 
-    /// Rehydrates a finished session from disk so its cursor pass can be re-run
-    /// later, e.g. from the history window. No capture resources are touched.
-    public func reopen(artifact: RecordingArtifact) throws {
-        let manifest = try deps.sessionStore.read(from: artifact.manifestURL)
-        let directory = artifact.manifestURL.deletingLastPathComponent()
-        self.manifest = manifest
-        self.layout = RecordingSessionLayout(directory: directory, stem: directory.lastPathComponent)
-        self.configuration = manifest.configuration
-        self.preparation = manifest.preparation
-        self.currentArtifact = artifact
-    }
-
-    /// Composites the cursor track onto the raw capture. Long-running: five
-    /// minutes of 1080p60 takes roughly fifteen seconds, so it is deliberately
-    /// separate from `stop()`.
-    @discardableResult
-    public func compose(
-        artifact: RecordingArtifact,
-        progress: (@Sendable (Double) -> Void)? = nil
-    ) async throws -> RecordingArtifact {
-        guard let compositor = deps.compositor else {
-            throw FrameRecError.compositionFailed("No compositor available on this platform")
-        }
-        guard let layout, let configuration, let preparation else {
-            throw FrameRecError.compositionFailed("Session state was lost")
-        }
-
-        let request = CompositionRequest(
-            sourceURL: artifact.rawVideoURL,
-            cursorTrackURL: artifact.cursorTrackURL,
-            outputURL: layout.composedVideoURL,
-            cursor: configuration.cursor,
-            video: configuration.video,
-            preparation: preparation
-        )
-
-        do {
-            try await compositor.compose(request, progress: progress)
-        } catch {
-            throw (error as? FrameRecError) ?? .compositionFailed(error.localizedDescription)
-        }
-
-        var updated = artifact
-        updated.composedVideoURL = layout.composedVideoURL
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: layout.composedVideoURL.path),
-           let size = attributes[.size] as? NSNumber {
-            updated.byteSize = size.int64Value
-        }
-
-        if configuration.output.keepsRawCopy {
-            try archiveRawCopy(rawURL: artifact.rawVideoURL, layout: layout)
-        } else {
-            try? FileManager.default.removeItem(at: artifact.rawVideoURL)
-        }
-
-        if var manifest {
-            manifest.composedVideoFilename = layout.composedVideoURL.lastPathComponent
-            try? deps.sessionStore.write(manifest, to: layout.manifestURL)
-            self.manifest = manifest
-        }
-
-        currentArtifact = updated
-        return updated
-    }
-
     // MARK: - Frame handling
 
-    private func startCaptureStream(_ capture: CaptureBackend, config: RecordingConfiguration) async throws {
+    private func startCaptureStream(_ capture: CaptureBackend) async throws {
         do {
             try await capture.start(
                 video: { [weak self] frame in self?.handle(video: frame) },
-                audio: config.audio.capturesSystemAudio ? { [weak self] frame in self?.handle(audio: frame) } : nil
+                audio: { [weak self] frame in self?.handle(audio: frame) }
             )
         } catch {
             let mapped = (error as? FrameRecError) ?? .captureFailed(error.localizedDescription)
@@ -387,7 +361,9 @@ public final class RecordingCoordinator {
                 audioGateOpen = true
                 let queued = pendingAudio
                 pendingAudio.removeAll(keepingCapacity: true)
-                for audio in queued { appendAudio(audio, to: sink) }
+                for audio in queued where audioRuntime[audio.track]?.isEnabled == true {
+                    appendAudioLocked(audio, to: sink)
+                }
             }
 
             do {
@@ -412,16 +388,26 @@ public final class RecordingCoordinator {
         defer { pipelineLock.unlock() }
 
         guard isArmed, !isPaused, let sink else { return }
+        guard audioRuntime[frame.track]?.isEnabled == true else {
+            noteAudioDroppedLocked(frame.track)
+            return
+        }
         guard audioGateOpen else {
             // Bounded so a long pause cannot grow memory.
             if pendingAudio.count < 8 { pendingAudio.append(frame) }
             return
         }
-        appendAudio(frame, to: sink)
+        _ = appendAudioLocked(frame, to: sink)
     }
 
-    private func appendAudio(_ frame: AudioFrame, to sink: MediaSink) {
-        guard let timing = pump.rebase(audio: frame.timing) else { return }
+    /// Appends one audio frame while the pipeline lock is already held.
+    /// Returns false when the frame did not reach the writer.
+    @discardableResult
+    private func appendAudioLocked(_ frame: AudioFrame, to sink: MediaSink) -> Bool {
+        guard let timing = pump.rebase(audio: frame.timing) else {
+            noteAudioDroppedLocked(frame.track)
+            return false
+        }
         let rebased = AudioFrame(
             timing: timing,
             track: frame.track,
@@ -431,9 +417,54 @@ public final class RecordingCoordinator {
         )
         do {
             try sink.append(audio: rebased)
+            var runtime = audioRuntime[frame.track] ?? AudioTrackRuntime(isEnabled: true)
+            runtime.framesWritten += 1
+            audioRuntime[frame.track] = runtime
+            return true
         } catch {
+            noteAudioDroppedLocked(frame.track)
             onWarning?("Encoder rejected audio: \(error.localizedDescription)")
+            return false
         }
+    }
+
+    private func noteAudioDroppedLocked(_ track: AudioTrackKind) {
+        var runtime = audioRuntime[track] ?? AudioTrackRuntime(isEnabled: false)
+        runtime.framesDropped += 1
+        audioRuntime[track] = runtime
+    }
+
+    private func audioRouteLocked() -> AudioRouteRecord {
+        AudioRouteRecord(
+            system: (audioRuntime[.system] ?? AudioTrackRuntime(isEnabled: false)).record,
+            microphone: (audioRuntime[.microphone] ?? AudioTrackRuntime(isEnabled: false)).record,
+            events: audioEvents
+        )
+    }
+
+    /// Applies a track intent and records the transition. Returns true when the
+    /// value actually changed. Must be called on the main thread.
+    @discardableResult
+    private func applyAudioEnabled(_ enabled: Bool, to track: AudioTrackKind) -> Bool {
+        let at = elapsed
+        pipelineLock.lock()
+        var runtime = audioRuntime[track] ?? AudioTrackRuntime(isEnabled: !enabled)
+        guard runtime.isEnabled != enabled else {
+            pipelineLock.unlock()
+            return false
+        }
+        runtime.isEnabled = enabled
+        runtime.changedAt = at
+        audioRuntime[track] = runtime
+        audioEvents.append(AudioTrackEvent(track: track, isEnabled: enabled, at: at))
+        if !enabled {
+            pendingAudio.removeAll { $0.track == track }
+        }
+        let route = audioRouteLocked()
+        pipelineLock.unlock()
+        manifest?.audioRoute = route
+        FrameRecLog.write("audio: \(track.rawValue) -> \(enabled ? "on" : "off") at \(at)")
+        return true
     }
 
     private func store(_ stats: RecordingStats) {
@@ -445,46 +476,109 @@ public final class RecordingCoordinator {
     // MARK: - Arming
 
     private func arm() throws {
+        let initialSystem = configuration?.audio.capturesSystemAudio ?? true
+        let initialMicrophone = configuration?.audio.capturesMicrophone ?? false
         pipelineLock.lock()
         isArmed = true
         isPaused = false
         audioGateOpen = true
+        audioRuntime = [
+            .system: AudioTrackRuntime(isEnabled: initialSystem),
+            .microphone: AudioTrackRuntime(isEnabled: initialMicrophone)
+        ]
+        audioEvents.removeAll(keepingCapacity: true)
+        pendingAudio.removeAll(keepingCapacity: true)
         pump.frameInterval = preparation?.frameRate.frameDuration ?? FrameRate.fps60.frameDuration
+        let route = audioRouteLocked()
         pipelineLock.unlock()
+        manifest?.audioRoute = route
 
         try transition(.beginRecording, now: deps.clock.now())
 
-        guard let configuration else { return }
+        guard let configuration, initialMicrophone else { return }
 
-        if configuration.cursor.recordsCursorTrack, let layout {
-            let recorder = deps.makeCursorRecorder()
-            cursorRecorder = recorder
-            do {
-                try recorder?.start(
-                    settings: configuration.cursor,
-                    display: configuration.source.displayIdentifier ?? DisplayIdentifier(rawValue: 0),
-                    scaleFactor: preparation?.scaleFactor ?? 1,
-                    origin: preparation?.recordedContentOrigin ?? .zero,
-                    outputURL: layout.cursorTrackURL
-                )
-            } catch {
-                onWarning?("Cursor tracking unavailable: \(error.localizedDescription)")
+        do {
+            try startMicrophone(settings: configuration.audio)
+        } catch {
+            applyAudioEnabled(false, to: .microphone)
+            self.configuration?.audio.capturesMicrophone = false
+            manifest?.configuration.audio = self.configuration?.audio ?? .default
+            persistManifest()
+            onWarning?("Microphone unavailable: \(error.localizedDescription)")
+        }
+    }
+
+    private func startMicrophone(settings: AudioSettings) throws {
+        guard microphone == nil else { return }
+        let source = deps.makeMicrophone()
+        do {
+            try source.start(settings: settings) { [weak self] frame in
+                self?.handle(audio: frame)
             }
+        } catch {
+            source.stop()
+            throw (error as? FrameRecError) ?? .microphoneUnavailable(error.localizedDescription)
+        }
+        microphone = source
+        FrameRecLog.write("mic source: started")
+    }
+
+    private func stopMicrophone() {
+        guard let microphone else { return }
+        microphone.stop()
+        self.microphone = nil
+        FrameRecLog.write("mic source: stopped and released")
+    }
+
+    // MARK: - Live audio toggles
+
+    /// Turns system-audio samples into the recording without touching the
+    /// ScreenCaptureKit stream. The gate flips before any bookkeeping so a
+    /// callback racing this method can never append a post-toggle sample.
+    public func setSystemAudioEnabled(_ enabled: Bool) {
+        let changed = applyAudioEnabled(enabled, to: .system)
+        guard changed else { return }
+        configuration?.audio.capturesSystemAudio = enabled
+        manifest?.configuration.audio.capturesSystemAudio = enabled
+        persistManifest()
+    }
+
+    /// Starts or stops the microphone immediately. Starting is allowed to throw
+    /// so the app can explain a denied permission or a disconnected device.
+    public func setMicrophoneEnabled(_ enabled: Bool) throws {
+        FrameRecLog.write("mic: setMicrophoneEnabled(\(enabled)) state=\(state) source=\(microphone == nil ? "nil" : "live")")
+        guard state.isActive else {
+            applyAudioEnabled(enabled, to: .microphone)
+            configuration?.audio.capturesMicrophone = enabled
+            manifest?.configuration.audio = configuration?.audio ?? .default
+            manifest?.audioRoute = audioRoute
+            persistManifest()
+            return
         }
 
-        if configuration.audio.capturesMicrophone {
-            let source = deps.makeMicrophone()
-            microphone = source
-            let audioSettings = configuration.audio
-            do {
-                try source?.start(settings: audioSettings) { [weak self] frame in
-                    self?.handle(audio: frame)
-                }
-            } catch {
-                onWarning?("Microphone unavailable: \(error.localizedDescription)")
-            }
+        if enabled {
+            guard !isMicrophoneEnabled else { return }
+            guard let configuration else { return }
+            // Start the device before declaring the track live. If the device
+            // fails, the manifest must not claim that the mic was recording.
+            try startMicrophone(settings: configuration.audio)
+            applyAudioEnabled(true, to: .microphone)
+        } else {
+            // Gate first: an in-flight buffer must see "off" even while
+            // AVAudioEngine is still unwinding its render thread.
+            applyAudioEnabled(false, to: .microphone)
+            stopMicrophone()
         }
 
+        configuration?.audio.capturesMicrophone = enabled
+        manifest?.configuration.audio = configuration?.audio ?? .default
+        manifest?.audioRoute = audioRoute
+        persistManifest()
+    }
+
+    private func persistManifest() {
+        guard let manifest, let layout else { return }
+        try? deps.sessionStore.write(manifest, to: layout.manifestURL)
     }
 
     // MARK: - Preconditions
@@ -500,23 +594,18 @@ public final class RecordingCoordinator {
     }
 
     static func makeAudioFormats(for configuration: RecordingConfiguration) -> [AudioSinkFormat] {
-        var formats: [AudioSinkFormat] = []
-        if configuration.audio.capturesSystemAudio {
-            formats.append(
-                AudioSinkFormat(track: .system, sampleRate: configuration.audio.sampleRate, channelCount: 2, bitrate: 192_000)
+        // Both tracks are declared up front because either can be enabled
+        // halfway through a take. A track that never receives samples is simply
+        // absent from the finished file.
+        [
+            AudioSinkFormat(track: .system, sampleRate: configuration.audio.sampleRate, channelCount: 2, bitrate: 192_000),
+            AudioSinkFormat(
+                track: .microphone,
+                sampleRate: configuration.audio.sampleRate,
+                channelCount: configuration.audio.voiceProcessingEnabled ? 1 : 2,
+                bitrate: configuration.audio.voiceProcessingEnabled ? 128_000 : 192_000
             )
-        }
-        if configuration.audio.capturesMicrophone {
-            formats.append(
-                AudioSinkFormat(
-                    track: .microphone,
-                    sampleRate: configuration.audio.sampleRate,
-                    channelCount: configuration.audio.voiceProcessingEnabled ? 1 : 2,
-                    bitrate: configuration.audio.voiceProcessingEnabled ? 128_000 : 192_000
-                )
-            )
-        }
-        return formats
+        ]
     }
 
     private func checkDiskSpace(
@@ -534,15 +623,6 @@ public final class RecordingCoordinator {
         guard DiskSpace.hasRoom(for: required, at: root) else {
             throw FrameRecError.diskFull(requiredBytes: required)
         }
-    }
-
-    private func archiveRawCopy(rawURL: URL, layout: RecordingSessionLayout) throws {
-        try FileManager.default.createDirectory(at: layout.rawArchiveDirectory, withIntermediateDirectories: true)
-        let destination = layout.archivedRawVideoURL()
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
-        try FileManager.default.moveItem(at: rawURL, to: destination)
     }
 
     // MARK: - Manifest heartbeat

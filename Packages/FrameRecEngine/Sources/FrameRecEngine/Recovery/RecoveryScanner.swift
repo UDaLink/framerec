@@ -78,7 +78,7 @@ public struct RecoveryScanner: Sendable {
     public func recover(_ session: InterruptedSession) throws -> RecordingArtifact {
         let fileManager = FileManager.default
         let base = stem(for: session.manifest, in: session.sessionDirectory)
-        let destination = session.sessionDirectory.appendingPathComponent(FileNaming.rawVideoName(stem: base))
+        let destination = session.sessionDirectory.appendingPathComponent(FileNaming.videoName(stem: base))
 
         if session.partialVideoURL != destination,
            fileManager.fileExists(atPath: session.partialVideoURL.path) {
@@ -115,25 +115,13 @@ public struct RecoveryScanner: Sendable {
 
     func artifact(from manifest: RecordingManifest, in directory: URL) -> RecordingArtifact {
         let base = stem(for: manifest, in: directory)
-        let raw = directory.appendingPathComponent(FileNaming.rawVideoName(stem: base))
-        let composed = manifest.composedVideoFilename.map { directory.appendingPathComponent($0) }
-        let cursor = manifest.cursorTrackFilename.map { directory.appendingPathComponent($0) }
+        let video = directory.appendingPathComponent(FileNaming.videoName(stem: base))
         let camera = manifest.cameraFilename.map { directory.appendingPathComponent($0) }
-        // The take can live in three places: the clean file at the session root,
-        // the composed render, or the archived raw copy under raw/ once the pass
-        // has finished. Report the first one that exists so history never shows
-        // a finished 30-second take as "0 KB".
-        let layout = RecordingSessionLayout(directory: directory, stem: base)
-        let size = Self.fileSize(raw)
-            ?? Self.fileSize(layout.archivedRawVideoURL())
-            ?? composed.flatMap(Self.fileSize)
-            ?? 0
+        let size = Self.fileSize(video) ?? 0
 
         return RecordingArtifact(
             sessionID: manifest.sessionID,
-            rawVideoURL: raw,
-            composedVideoURL: composed.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil },
-            cursorTrackURL: cursor.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil },
+            videoURL: video,
             cameraURL: camera.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil },
             manifestURL: directory.appendingPathComponent(RecordingManifest.manifestFilename),
             duration: manifest.stats.duration,

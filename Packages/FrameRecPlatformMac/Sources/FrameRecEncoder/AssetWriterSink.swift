@@ -239,7 +239,7 @@ public final class AssetWriterSink: NSObject, MediaSink, FragmentReporting {
 
         return RecordingArtifact(
             sessionID: UUID(),
-            rawVideoURL: rawURL,
+            videoURL: rawURL,
             manifestURL: rawURL.deletingLastPathComponent().appendingPathComponent(RecordingManifest.manifestFilename),
             duration: statistics.duration,
             byteSize: size,

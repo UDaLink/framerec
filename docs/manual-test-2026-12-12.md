@@ -6,6 +6,10 @@ shortcuts, ScreenCaptureKit, CoreAudio, the built-in camera and the compositor.
 Every defect found here was fixed in the same session and re-verified before the
 next run.
 
+> **Historical.** Rounds 1–3 describe v0.1.x and v0.2.x. v0.3.0 removed global
+> shortcuts and the post-record cursor compositor; see Round 4 at the end for the
+> current behaviour. Earlier text is kept as a record of what was tested then.
+
 ## Environment
 
 | | |
@@ -198,3 +202,61 @@ screenshots were taken outside the camera area or cropped to settings UI.
   future pass.
 - The camera window is intentionally not draggable in full screen mode; circle and
   rectangle layouts are draggable and resizable.
+
+
+## Round 4 — 2026-12-13 (v0.3.0 native cursor)
+
+The 0.3.0 pass removes the post-record cursor track and composition. The pointer is
+written by ScreenCaptureKit at capture time; an optional click-ring mode adds a GPU
+ring on frames where a click is alive. All timings below are from the installed app
+on the same M5 MacBook Air / 3420 × 2224 display.
+
+### Matrix
+
+| # | Case | Result | Evidence |
+| --- | --- | --- | --- |
+| 1 | Native pointer in a 49 s 4K take while moving and clicking | Pass | `capturedFrames=2820`, `encodedFrames=2820`, `droppedFrames=0`, 57.5 fps; the real arrow is visible in extracted frames |
+| 2 | Stop-to-file with no composition | Pass | MP4 playable immediately after Stop; no cursor track, composed file, or raw copy in the take folder |
+| 3 | Click highlight, full display | Pass | Click at logical `(855,556)` produced an orange ring at pixel `(1710,1112)`, radius ≈83 px, opacity 1.0 for a 1 s ring; pointer stayed native |
+| 4 | Click highlight under load | Pass | 6.7 s take, 385 frames, 57.7 fps, `droppedFrames=0` |
+| 5 | System audio and microphone off | Pass | 7.1 s take declared both audio sinks; final MP4 has 0 audio tracks and finalizes normally |
+| 6 | System audio only | Pass | 440 Hz tone produced one track, RMS ≈ 0.169 in the instrumented run and 0.149 on the final build |
+| 7 | Microphone only | Pass | Same tone through the speaker produced one track, RMS ≈ 0.054 |
+| 8 | Open the microphone mid-take | Pass | Silent 0–4 s, tone 5–7 s in the final track; the writer inserts leading silence |
+| 9 | Settings migration from schema 1 | Pass | `schema=2`, `cursor.mode=native`, recording folder / camera / microphone settings preserved |
+| 10 | Menu order and labels | Pass | Idle: Record, Record Region, Camera, Camera Layout, System Audio, Microphone, Folder, History, Settings, Quit; no ellipsis |
+| 11 | `⌘,` and `⌘Q` | Pass | Both appear in the main menu and open Settings / quit the app |
+| 12 | HUD default | Pass | Fresh and migrated settings both leave the floating HUD off |
+| 13 | 4K60 cadence | Accepted | ~57.5 fps average on this panel with 0 encoder drops; the shortfall is ScreenCaptureKit delivery, not FrameRec's cursor path |
+| 14 | Final build, 25.4 s native pointer + system audio + continuous mouse motion | Pass | `capturedFrames=1465`, `encodedFrames=1465`, `droppedFrames=0`, 57.7 fps; Stop returned a playable file in 17 ms |
+| 15 | Change an audio toggle while Settings is open, then edit Cursor | Pass | The menu change survives the settings edit; the settings window follows the store instead of writing a stale audio copy |
+| 16 | Click highlight in a region take | Pass | Selection (400, 300)–(1100, 850); click at global (855, 556) produced a ring at output (910, 512), exactly `(click − origin) × 2` |
+
+### Known limits in this round
+
+- The ring is drawn only in the exported pixels. It is not visible on screen while
+  recording; this is deliberate and avoids a second screen-capture surface.
+- Enhanced click rings are disabled for window takes; the menu falls back to the
+  native pointer because a display-space ring drifts when the window moves.
+- Click rings use one fixed orange style at 0.3.0; radius and duration are settings,
+  colour and shape are not.
+
+
+## Round 6 — 2026-12-13 (live audio gate refactor)
+
+A refactored build was installed to `/Applications/FrameRec.app` and exercised with
+physical status-menu clicks and real speech. The key assertion is that the audio
+track's duration ends at the switch, even though the video continues.
+
+| # | Case | Result | Evidence |
+| --- | --- | --- | --- |
+| 1 | System audio on, speak, turn it off, speak again, stop | Pass | 31.65 s take; system track 27.16 s; `audioRoute.events` has `system -> off` at 27.218 s; 1,359 frames written, 223 later frames dropped; the post-switch speech is absent |
+| 2 | Microphone on, speak, turn it off, speak again, stop | Pass | 17.50 s take; microphone track 12.94 s; switch at 13.048 s; 129 frames written; post-switch speech absent |
+| 3 | Start with the microphone off, turn it on mid-take, speak, turn it off again | Pass | switch on at 9.151 s and off at 30.495 s; 213 frames written; track ends at 30.42 s |
+| 4 | Menu checkmark follows state | Pass | `关闭系统声音` carries `AXMenuItemMarkChar=✓` while on; the off state drops the mark |
+| 5 | Both tracks on; close the microphone mid-take; system track continues | Pass | 15.98 s take; system track 15.96 s, 799 frames; microphone track ends at 9.23 s (switch 9.303 s), 92 frames; the MP4 has two tracks |
+| 6 | Unit coverage | Pass | Engine suite grew from 11 to 16 tests, including disabled-at-start, later-frame drops, re-enable, mic stop ordering and manifest accounting |
+
+The old build had not reproduced the failure through the same physical-click path;
+the new structure removes the ambiguity by making the writer gate, the source state
+and the menu state one observable record.

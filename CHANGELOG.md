@@ -4,6 +4,59 @@ All notable changes to FrameRec are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] — 2026-12-13
+
+Cursor capture becomes a capture-time concern instead of a post-production job.
+
+### Changed
+
+- **The native macOS pointer is written into the pixels by ScreenCaptureKit**
+  (`showsCursor = true`). Stopping a take is now the last step; there is no
+  cursor track to replay, no Metal composition pass, and no extra copy of the
+  raw video. A 10-second clip is ready in 10 seconds of recording, not 10
+  seconds of recording plus 10 seconds of processing
+- **Optional click highlights are drawn during capture** on the GPU, and only
+  on frames that actually contain a ring. The system pointer keeps its native
+  size and shape; the ring is only present in the finished video. Available for
+  full-display and region takes; window takes always use the native pointer
+  because a screen-space ring would drift when the window moves
+- The Cursor settings page now offers **Native** and **Click highlights**
+  modes. `Compose after recording`, `Keep the raw capture`, pointer scaling and
+  the cursor sidecar have been removed, along with every History action and
+  manifest field that referenced them
+
+### Added
+
+- **System audio** and **microphone** are now permanent status-menu items,
+  directly below the camera-layout block. In idle they change the default for
+  the next take; during a take they switch the live pipeline immediately. The
+  labels reflect the current state, and system audio can be enabled halfway
+  through a take without restarting the video stream
+
+### Fixed
+
+- Closing the microphone or system audio from the status menu now takes effect at
+  the writer, not just in settings: the gate closes inside the pipeline lock, a
+  microphone source is stopped synchronously, and every in-flight callback is
+  counted as dropped. Reopening a track resumes only that track. The manifest
+  gains an `audioRoute` record with per-track counters and switch events, and the
+  menu checkmark reflects the live gate. Changes made from the Settings window
+  are reconciled with an active take through the same path
+- Restored only the two macOS conventions: `⌘,` for Settings and `⌘Q` for Quit.
+  The system-injected Edit > Dictation item is hidden so no other shortcut is
+  advertised
+- Settings from 0.2.x migrate to schema 2 instead of being discarded: the old
+  cursor-track options map to **Native**, and recording folders, camera, audio
+  and video choices are preserved
+- A take that never enables any audio input finishes with a video-only file
+  and no empty audio tracks
+- Click highlights land on the click for region and secondary-display takes:
+  the tracker stores global display points and the planner subtracts the
+  recorded content origin once
+- Changing audio from the status menu while the settings window is open no
+  longer gets overwritten by the next unrelated settings edit; the window now
+  follows external changes instead of saving a stale copy
+
 ## [0.2.1] — 2026-12-12
 
 A menu-bar polish pass driven by real-device testing.
@@ -182,6 +235,7 @@ The first release. macOS 14+, Apple silicon and Intel.
 - The cursor pass runs after stop; there is no live cursor preview
 - No Sparkle auto-update in this release
 
-[Unreleased]: https://github.com/udalink/framerec/compare/v0.1.1...HEAD
+[0.3.0]: https://github.com/udalink/framerec/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/udalink/framerec/releases/tag/v0.2.1
 [0.1.1]: https://github.com/udalink/framerec/releases/tag/v0.1.1
 [0.1.0]: https://github.com/udalink/framerec/releases/tag/v0.1.0

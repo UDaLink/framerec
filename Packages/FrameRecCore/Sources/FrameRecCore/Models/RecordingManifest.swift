@@ -2,8 +2,7 @@ import Foundation
 
 /// The sidecar written next to every recording. It exists for three reasons:
 /// to make a crash recoverable in milliseconds, to let the library explain what
-/// a file is without decoding it, and to give the compositor the parameters it
-/// needs without guessing.
+/// a file is without decoding it, and to record exactly how the take was made.
 public struct RecordingManifest: Codable, Sendable, Equatable {
     public static let currentVersion = 1
 
@@ -27,10 +26,12 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
     public var audioTracks: [AudioTrackRecord]
     public var fragments: [FragmentRecord]
     public var stats: RecordingStats
-    public var cursorTrackFilename: String?
+    /// Optional for manifests written before audio route accounting existed.
+    public var audioRoute: AudioRouteRecord?
     public var cameraFilename: String?
+    /// The key is historical: this is the final, share-ready video now that
+    /// cursor work happens during capture rather than after it.
     public var rawVideoFilename: String
-    public var composedVideoFilename: String?
 
     public init(
         sessionID: UUID = UUID(),
@@ -43,10 +44,9 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
         audioTracks: [AudioTrackRecord] = [],
         fragments: [FragmentRecord] = [],
         stats: RecordingStats = .zero,
-        cursorTrackFilename: String? = nil,
+        audioRoute: AudioRouteRecord? = nil,
         cameraFilename: String? = nil,
-        rawVideoFilename: String,
-        composedVideoFilename: String? = nil
+        rawVideoFilename: String
     ) {
         self.version = Self.currentVersion
         self.sessionID = sessionID
@@ -60,10 +60,9 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
         self.audioTracks = audioTracks
         self.fragments = fragments
         self.stats = stats
-        self.cursorTrackFilename = cursorTrackFilename
+        self.audioRoute = audioRoute
         self.cameraFilename = cameraFilename
         self.rawVideoFilename = rawVideoFilename
-        self.composedVideoFilename = composedVideoFilename
     }
 
     public static let manifestFilename = "recording.json"
@@ -155,11 +154,8 @@ public struct RecordingStats: Codable, Sendable, Equatable {
 /// What a finished session produced, in the order the UI should present it.
 public struct RecordingArtifact: Codable, Sendable, Equatable, Hashable {
     public var sessionID: UUID
-    /// The cursor-free original. Always present.
-    public var rawVideoURL: URL
-    /// The share-ready file with the cursor composited in. Optional.
-    public var composedVideoURL: URL?
-    public var cursorTrackURL: URL?
+    /// The finished file. Cursor work is already in these pixels.
+    public var videoURL: URL
     public var cameraURL: URL?
     public var manifestURL: URL
     public var duration: FrameTimestamp
@@ -170,9 +166,7 @@ public struct RecordingArtifact: Codable, Sendable, Equatable, Hashable {
 
     public init(
         sessionID: UUID,
-        rawVideoURL: URL,
-        composedVideoURL: URL? = nil,
-        cursorTrackURL: URL? = nil,
+        videoURL: URL,
         cameraURL: URL? = nil,
         manifestURL: URL,
         duration: FrameTimestamp,
@@ -182,9 +176,7 @@ public struct RecordingArtifact: Codable, Sendable, Equatable, Hashable {
         createdAt: Date
     ) {
         self.sessionID = sessionID
-        self.rawVideoURL = rawVideoURL
-        self.composedVideoURL = composedVideoURL
-        self.cursorTrackURL = cursorTrackURL
+        self.videoURL = videoURL
         self.cameraURL = cameraURL
         self.manifestURL = manifestURL
         self.duration = duration
@@ -195,5 +187,5 @@ public struct RecordingArtifact: Codable, Sendable, Equatable, Hashable {
     }
 
     /// The file a user would drag into a chat window.
-    public var shareableURL: URL { composedVideoURL ?? rawVideoURL }
+    public var shareableURL: URL { videoURL }
 }

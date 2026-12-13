@@ -77,17 +77,6 @@ final class RecordingHUD {
         detailLabel.stringValue = detail(for: statistics)
     }
 
-    func showComposing(progress: Double) {
-        cancelPendingHide()
-        isPaused = true
-        statusLabel.stringValue = L("Cursor pass")
-        detailLabel.stringValue = String(format: L("%d%% — you can start a new take"), Int(progress * 100))
-        pauseButton.isHidden = true
-        stopButton.isHidden = true
-        dot.layer?.opacity = 0.35
-        panel.orderFrontRegardless()
-    }
-
     func showSaved(url: URL) {
         isPaused = true
         statusLabel.stringValue = L("Saved")

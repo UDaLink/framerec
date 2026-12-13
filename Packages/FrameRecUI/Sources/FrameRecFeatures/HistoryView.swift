@@ -56,16 +56,13 @@ public final class HistoryModel {
 public struct HistoryView: View {
     @Bindable private var model: HistoryModel
     private let onExportGIF: (RecordingArtifact) -> Void
-    private let onCompose: (RecordingArtifact) -> Void
 
     public init(
         model: HistoryModel,
-        onExportGIF: @escaping (RecordingArtifact) -> Void,
-        onCompose: @escaping (RecordingArtifact) -> Void
+        onExportGIF: @escaping (RecordingArtifact) -> Void
     ) {
         self.model = model
         self.onExportGIF = onExportGIF
-        self.onCompose = onCompose
     }
 
     public var body: some View {
@@ -85,7 +82,6 @@ public struct HistoryView: View {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(artifact.shareableURL.path, forType: .string)
                                 },
-                                onCompose: { onCompose(artifact) },
                                 onExportGIF: { onExportGIF(artifact) },
                                 onDelete: { model.delete(artifact) }
                             )
@@ -107,7 +103,7 @@ public struct HistoryView: View {
             Text("No recordings yet")
                 .font(Theme.Typography.title)
                 .foregroundStyle(Theme.secondaryText)
-            Text("Press ⌘⇧R to record your screen.")
+            Text("Choose Record from the FrameRec menu.")
                 .font(Theme.Typography.caption)
                 .foregroundStyle(Theme.tertiaryText)
         }
@@ -121,7 +117,6 @@ private struct RecordingRow: View {
     let onReveal: () -> Void
     let onOpen: () -> Void
     let onCopyPath: () -> Void
-    let onCompose: () -> Void
     let onExportGIF: () -> Void
     let onDelete: () -> Void
 
@@ -139,13 +134,10 @@ private struct RecordingRow: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(artifact.rawVideoURL.lastPathComponent)
+                    Text(artifact.videoURL.lastPathComponent)
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if artifact.composedVideoURL == nil, artifact.cursorTrackURL != nil {
-                        StatusPill("raw", color: Theme.secondaryText)
-                    }
                     if isRecovered {
                         StatusPill("recovered", color: Color.orange)
                     }
@@ -162,7 +154,6 @@ private struct RecordingRow: View {
                 HStack(spacing: 4) {
                     iconButton("play.rectangle", help: "Open") { onOpen() }
                     iconButton("folder", help: "Reveal in Finder") { onReveal() }
-                    iconButton("film", help: "Compose cursor") { onCompose() }
                     iconButton("square.grid.2x2", help: "Export GIF") { onExportGIF() }
                     iconButton("doc.on.doc", help: "Copy path") { onCopyPath() }
                     iconButton("trash", help: "Delete") { onDelete() }

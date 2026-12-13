@@ -22,7 +22,7 @@ display; that is the only configuration the budgets are defined for.
 | Memory | 24 GB |
 | OS | macOS 27.0.1 |
 | Swift | 6.4.2, `-c release` |
-| Date | 2026-12-12 |
+| Date | 2026-12-13 |
 
 Numbers on an Intel Mac or a 60 Hz external display will differ. The budgets are set
 with headroom for both.
@@ -33,15 +33,13 @@ These have no I/O and no screen, so they are stable enough to gate a release.
 
 | Benchmark | Result | Notes |
 | --- | --- | --- |
-| Frame pump ingest | 129 ns/frame (7.7 M/s) | Timestamp rebase + monotonic check + pause fold |
-| Cursor track encode, 200k samples | 186 ms (0.93 µs/sample) | 28 min at 120 Hz |
-| Cursor track decode, 200k samples | 209 ms | Full-file parse, used by the compositor |
-| Cursor binary search | 53 ns/lookup (18.8 M/s) | Once per output frame during composition |
-| Manifest write, 3600 fragments | 5.5 ms | Written every 2 s while recording → 0.3 % CPU |
-| Manifest read, 3600 fragments | 4.5 ms | Recovery path |
+| Frame pump ingest | 103 ns/frame (9.7 M/s) | Timestamp rebase + monotonic check + pause fold |
+| Click-ring planning, 8 live clicks | 249 ns/frame (4.0 M/s) | 4K bounds; only called on frames where a click is active |
+| Manifest write, 3600 fragments | 5.89 ms | Written every 2 s while recording → 0.3 % CPU |
+| Manifest read, 3600 fragments | 4.53 ms | Recovery path |
 | Bitrate policy | 2 ns/call | Called once per recording, kept fast for tests |
 
-The manifest is the only recurring disk write during a take. At 5.5 ms every two
+The manifest is the only recurring disk write during a take. At 5.9 ms every two
 seconds it costs roughly 0.3 % of one core, which is within the 8 % recording budget
 along with capture and encode.
 
@@ -54,7 +52,8 @@ along with capture and encode.
 | Memory growth, 1080p60 take | < 150 MB | `--live` across a 10 min take |
 | CPU, 1080p60 take | < 8 % of one core | `--live` across a 10 min take |
 | First frame latency | < 150 ms | Timestamp of first appended frame − `start()` |
-| Export speed | ≥ 6× realtime | Wall time for `FrameRecExport.gif` and the Metal cursor pass |
+| Stop-to-file | < 1 s | Stop returned to a playable MP4, cursor already in the pixels |
+| GIF export speed | ≥ 6× realtime | Wall time for `FrameRecExport.gif` |
 | Dropped frames, 30 min | 0 | `manifest.stats.droppedFrames` |
 | A/V drift, 8 h | < 5 % | Last fragment timestamp vs. sum of audio sample counts |
 
@@ -67,9 +66,9 @@ along with capture and encode.
   capture queue backs up, the drop counter rises instead of memory.
 - **8 % CPU** is the ceiling where a laptop fan stays off during a screen share.
   Hardware H.264 at 1080p60 costs about 3–5 % on Apple silicon; the rest is the
-  compositor and the writer.
-- **6× realtime export** means a 10-minute take exports in under two minutes, which is
-  the point where people stop dreading the cursor pass.
+  capture path and the writer.
+- **6× realtime GIF export** means a 10-minute take exports in under two minutes. MP4
+  is final when Stop returns; there is no cursor pass to wait for.
 
 ## Reading the HUD
 

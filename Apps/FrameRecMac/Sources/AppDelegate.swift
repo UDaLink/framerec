@@ -89,6 +89,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem.onRecordCamera = { [weak self] layout in self?.startCameraRecording(layout: layout) }
         statusItem.onToggleCamera = { [weak self] in self?.toggleCamera() }
         statusItem.onCameraLayoutChange = { [weak self] change in self?.applyCameraLayout(change) }
+        statusItem.onToggleSystemAudio = { [weak self] in self?.toggleSystemAudio() }
+        statusItem.onToggleMicrophone = { [weak self] in self?.toggleMicrophone() }
         statusItem.onRegion = { [weak self] in self?.selectRegion() }
         statusItem.onPause = { [weak self] in
             self?.environment.pause()
@@ -178,14 +180,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.hud.update(state: self.environment.state, statistics: stats, elapsed: self.environment.elapsed)
         }
 
-        environment.onCompositionProgress = { [weak self] _, progress in
-            self?.hud.showComposing(progress: progress)
-        }
-
-        environment.onCompositionFinished = { [weak self] artifact in
+        environment.onAudioStateChange = { [weak self] in
             guard let self else { return }
-            if self.environment.settings.playsFeedbackSounds { Sound.stop() }
-            self.hud.showSaved(url: artifact.composedVideoURL ?? artifact.shareableURL)
+            self.statusItem.refreshAudioItems()
+            self.statusItem.update(for: self.environment.state)
         }
 
         environment.onWarning = { [weak self] message in
@@ -204,7 +202,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if camera.isVisible {
             camera.apply(settings: settings.camera)
         }
+        environment.reconcileAudioSettings(settings.audio)
         refreshCameraMenu()
+    }
+
+    private func toggleSystemAudio() {
+        environment.setSystemAudioEnabled(!environment.isSystemAudioEnabled)
+    }
+
+    private func toggleMicrophone() {
+        // Turning off is a local, synchronous operation. Turning on may need a
+        // permission prompt, so only that path is asynchronous.
+        if environment.isMicrophoneEnabled {
+            environment.disableMicrophoneLocally()
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.environment.setMicrophoneEnabled(true)
+            } catch {
+                Alerts.error(error.localizedDescription, title: L("Microphone unavailable"))
+            }
+        }
     }
 
     // MARK: - Camera
@@ -676,8 +696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             )
             let root = HistoryView(
                 model: model,
-                onExportGIF: { [weak self] artifact in self?.environment.exportGIF(artifact: artifact) },
-                onCompose: { [weak self] artifact in self?.environment.recompose(artifact: artifact) }
+                onExportGIF: { [weak self] artifact in self?.environment.exportGIF(artifact: artifact) }
             )
             let window = makeWindow(title: L("FrameRec History"), rootView: root, size: NSSize(width: 720, height: 520))
             historyWindow = window

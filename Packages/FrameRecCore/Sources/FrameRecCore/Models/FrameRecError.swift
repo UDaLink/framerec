@@ -15,7 +15,7 @@ public enum FrameRecError: Error, Equatable, Sendable {
     case outputNotWritable(URL)
     case microphoneUnavailable(String)
     case cameraUnavailable(String)
-    case compositionFailed(String)
+    case exportFailed(String)
     case recoveryFailed(String)
     case cancelled
 
@@ -45,8 +45,8 @@ public enum FrameRecError: Error, Equatable, Sendable {
             return "Microphone unavailable: \(reason)"
         case .cameraUnavailable(let reason):
             return "Camera unavailable: \(reason)"
-        case .compositionFailed(let reason):
-            return "Composition failed: \(reason)"
+        case .exportFailed(let reason):
+            return "Export failed: \(reason)"
         case .recoveryFailed(let reason):
             return "Recovery failed: \(reason)"
         case .cancelled:
@@ -69,7 +69,7 @@ public enum FrameRecError: Error, Equatable, Sendable {
         case .captureFailed(let reason): return reason
         case .encoderFailed(let reason): return reason
         case .writerFailed(let reason): return reason
-        case .compositionFailed(let reason): return reason
+        case .exportFailed(let reason): return reason
         case .recoveryFailed(let reason): return reason
         case .cancelled: return "Cancelled"
         }
@@ -109,7 +109,7 @@ public enum PermissionKind: String, Sendable, Codable, CaseIterable, Identifiabl
         case .camera:
             return "Needed only when you record a camera bubble."
         case .accessibility:
-            return "Optional. Adds precise click highlights and global media keys; recording works without it."
+            return "Reserved for future automation features. Recording and click highlights do not require it."
         }
     }
 }

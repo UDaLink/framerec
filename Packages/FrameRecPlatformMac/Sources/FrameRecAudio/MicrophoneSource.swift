@@ -19,6 +19,7 @@ public final class MicrophoneSource: AudioFrameSource {
     private var targetFormat: AVAudioFormat?
     private var accumulator: AVAudioFramePosition = 0
     private var isRunning = false
+    private var voiceProcessingActive = false
 
     public private(set) var level: Double = 0
 
@@ -26,6 +27,7 @@ public final class MicrophoneSource: AudioFrameSource {
 
     public func start(settings: AudioSettings, handler: @escaping (AudioFrame) -> Void) throws {
         guard !isRunning else { return }
+        FrameRecLog.write("mic source: start")
         self.handler = handler
 
         let input = engine.inputNode
@@ -33,7 +35,7 @@ public final class MicrophoneSource: AudioFrameSource {
             try? selectDevice(uid: uid, on: input)
         }
 
-        var voiceProcessingActive = false
+        voiceProcessingActive = false
         if settings.voiceProcessingEnabled {
             do {
                 try input.setVoiceProcessingEnabled(true)
@@ -80,19 +82,31 @@ public final class MicrophoneSource: AudioFrameSource {
     }
 
     public func stop() {
+        FrameRecLog.write("mic source: stop requested running=\(isRunning)")
         guard isRunning else { return }
+        // Invalidate before touching the engine, so a render callback already
+        // in flight cannot see a half-torn-down source.
         isRunning = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        engine.reset()
+        if voiceProcessingActive {
+            // Voice processing is sticky on the input node. Leaving it on
+            // changes the channel layout of the next start.
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+            voiceProcessingActive = false
+        }
         handler = nil
         converter = nil
+        targetFormat = nil
+        accumulator = 0
         level = 0
     }
 
     // MARK: - Processing
 
     private func process(buffer: AVAudioPCMBuffer, time: AVAudioTime) {
-        guard let targetFormat, let converter, let handler else { return }
+        guard isRunning, let targetFormat, let converter, let handler else { return }
 
         // Voice processing hands back a multichannel (7-channel on macOS 27)
         // spatial buffer. AVAudioConverter silently produces unusable PCM for

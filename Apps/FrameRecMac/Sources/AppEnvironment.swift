@@ -24,18 +24,10 @@ final class AppEnvironment {
     let library = RecordingLibrary()
 
     private(set) var coordinator: RecordingCoordinator?
-    /// Finished coordinators kept alive only while their cursor pass runs, so a
-    /// new take can start immediately after Stop.
-    private var composers: [UUID: RecordingCoordinator] = [:]
-    /// Composition is deliberately serial and waits for an idle pipeline: a
-    /// cursor pass must never compete with a live take for encoder/GPU time.
-    private var pendingCompositions: [(RecordingArtifact, RecordingCoordinator)] = []
-    private var compositionWorker: Task<Void, Never>?
 
     var onStateChange: ((RecordingState) -> Void)?
     var onStatistics: ((RecordingStats) -> Void)?
-    var onCompositionProgress: ((UUID, Double) -> Void)?
-    var onCompositionFinished: ((RecordingArtifact) -> Void)?
+    var onAudioStateChange: (() -> Void)?
     var onWarning: ((String) -> Void)?
 
     var settings: AppSettings { settingsStore.settings }
@@ -60,9 +52,7 @@ final class AppEnvironment {
         let dependencies = RecordingDependencies(
             makeCapture: { ScreenCaptureBackend() },
             makeSink: { _, layout in AssetWriterSink(outputURL: layout.partialVideoURL) },
-            makeCursorRecorder: { CursorTracker() },
             makeMicrophone: { MicrophoneSource() },
-            compositor: try? MetalCursorCompositor(),
             permissions: permissions,
             recordingsRoot: recordingsDirectory
         )
@@ -109,94 +99,86 @@ final class AppEnvironment {
 
     private func handleStateChange(_ state: RecordingState) {
         FrameRecLog.write("state -> \(state)")
-        switch state {
-        case .preparing, .countingDown, .recording, .paused, .stopping, .finalizing:
-            BackgroundWorkGate.shared.setRecordingActive(true)
-        case .idle, .finished, .failed:
-            BackgroundWorkGate.shared.setRecordingActive(false)
-        }
         onStateChange?(state)
-        guard case .finished(let artifact) = state else { return }
-        // Hand the finished coordinator to the compositor before dropping it:
-        // composing needs the coordinator that owns this take's session.
-        let finished = coordinator
+        guard case .finished = state else { return }
         coordinator = nil
-        if settings.output.autoComposesCursorTrack,
-           artifact.cursorTrackURL != nil,
-           let finished {
-            composeInBackground(artifact: artifact, coordinator: finished)
-        }
     }
 
-    /// Composition runs after the file is safely closed, so the user can start
-    /// another take while it works.
-    func composeInBackground(artifact: RecordingArtifact, coordinator: RecordingCoordinator) {
-        pendingCompositions.append((artifact, coordinator))
-        guard compositionWorker == nil else { return }
-        compositionWorker = Task { [weak self] in
-            await self?.drainCompositions()
-        }
+    // MARK: - Live audio
+
+    /// What the menu should show. While a take is live this is the pipeline's
+    /// gate, not the settings default, because the two can differ.
+    var isSystemAudioEnabled: Bool {
+        coordinator?.isSystemAudioEnabled ?? settings.audio.capturesSystemAudio
     }
 
-    private func drainCompositions() async {
-        while !pendingCompositions.isEmpty {
-            // Wait until no take is live. Starting a compose pass is the one
-            // thing that must never steal encoder headroom from a recording.
-            while coordinator != nil {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-            let (artifact, coordinator) = pendingCompositions.removeFirst()
-            let sessionID = artifact.sessionID
-            composers[sessionID] = coordinator
-            do {
-                let composed = try await coordinator.compose(artifact: artifact) { [weak self] progress in
-                    Task { @MainActor in self?.onCompositionProgress?(sessionID, progress) }
-                }
-                composers[sessionID] = nil
-                onCompositionFinished?(composed)
-            } catch {
-                FrameRecLog.write("composition failed: \(String(describing: error))")
-                composers[sessionID] = nil
-                onWarning?("Cursor pass failed: \(error.localizedDescription)")
-            }
-        }
-        compositionWorker = nil
+    var isMicrophoneEnabled: Bool {
+        coordinator?.isMicrophoneEnabled ?? settings.audio.capturesMicrophone
     }
 
-    /// Re-runs composition for an old take from the history window.
-    func recompose(artifact: RecordingArtifact) {
-        guard coordinator == nil else { return }
-        let dependencies = RecordingDependencies(
-            makeCapture: { ScreenCaptureBackend() },
-            makeSink: { _, layout in AssetWriterSink(outputURL: layout.partialVideoURL) },
-            compositor: try? MetalCursorCompositor(),
-            permissions: permissions,
-            recordingsRoot: recordingsDirectory
-        )
-        let coordinator = RecordingCoordinator(dependencies: dependencies)
-        do {
-            try coordinator.reopen(artifact: artifact)
-        } catch {
-            onWarning?("Could not reopen session: \(error.localizedDescription)")
+    func setSystemAudioEnabled(_ enabled: Bool) {
+        settingsStore.mutate { $0.audio.capturesSystemAudio = enabled }
+        coordinator?.setSystemAudioEnabled(enabled)
+        onAudioStateChange?()
+    }
+
+    /// Reconciles a settings edit (Settings window, preset, migration) with a
+    /// take that is already live. The menu is not the only writer of
+    /// `AppSettings.audio`; without this, changing the toggle in Settings would
+    /// look applied while the pipeline kept its old gate.
+    func reconcileAudioSettings(_ audio: AudioSettings) {
+        guard let coordinator else { return }
+        if coordinator.isSystemAudioEnabled != audio.capturesSystemAudio {
+            coordinator.setSystemAudioEnabled(audio.capturesSystemAudio)
+            onAudioStateChange?()
+        }
+        guard coordinator.isMicrophoneEnabled != audio.capturesMicrophone else { return }
+        if !audio.capturesMicrophone {
+            disableMicrophoneLocally()
             return
         }
-        self.coordinator = coordinator
         Task { [weak self] in
+            guard let self else { return }
             do {
-                let composed = try await coordinator.compose(artifact: artifact) { progress in
-                    Task { @MainActor in self?.onCompositionProgress?(artifact.sessionID, progress) }
-                }
-                await MainActor.run {
-                    self?.coordinator = nil
-                    self?.onCompositionFinished?(composed)
-                }
+                try await self.setMicrophoneEnabled(true)
             } catch {
-                await MainActor.run {
-                    self?.coordinator = nil
-                    self?.onWarning?("Cursor pass failed: \(error.localizedDescription)")
-                }
+                self.disableMicrophoneLocally()
+                self.onWarning?(error.localizedDescription)
             }
         }
+    }
+
+    /// The disable path needs no permission check and must not wait for a
+    /// scheduled Task: the gate has to fall before the user's next syllable.
+    func disableMicrophoneLocally() {
+        if let coordinator {
+            do {
+                try coordinator.setMicrophoneEnabled(false)
+            } catch {
+                onWarning?(error.localizedDescription)
+            }
+        }
+        settingsStore.mutate {
+            $0.audio.capturesMicrophone = false
+            $0.audio.voiceProcessingEnabled = false
+        }
+        onAudioStateChange?()
+    }
+
+    func setMicrophoneEnabled(_ enabled: Bool) async throws {
+        if enabled, !permissions.status(of: .microphone).isUsable {
+            let status = await permissions.request(.microphone)
+            guard status.isUsable else { throw FrameRecError.permissionDenied(.microphone) }
+        }
+
+        if let coordinator {
+            try coordinator.setMicrophoneEnabled(enabled)
+        }
+        settingsStore.mutate {
+            $0.audio.capturesMicrophone = enabled
+            if !enabled { $0.audio.voiceProcessingEnabled = false }
+        }
+        onAudioStateChange?()
     }
 
     func exportGIF(artifact: RecordingArtifact) {

@@ -5,8 +5,10 @@ import AppKit
 /// FrameRec is a menu-bar utility, but Settings, History and onboarding are
 /// real windows. Without a main menu macOS shows only the application name at
 /// the top of the screen — no Edit, Window or Help menu — which reads as a
-/// half-drawn menu bar. Every item here deliberately has an empty key
-/// equivalent: FrameRec does not register application shortcuts.
+/// half-drawn menu bar. The only key equivalents are the two macOS
+/// conventions in the application menu: ⌘, for Settings and ⌘Q for Quit.
+/// Every other item, including system-injected Edit entries, is kept
+/// shortcut-free.
 @MainActor
 final class MainMenuController: NSObject, NSMenuDelegate {
     private weak var editMenu: NSMenu?
@@ -52,10 +54,12 @@ final class MainMenuController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        // The only two shortcuts in the entire app are the two macOS
+        // conventions: ⌘, for Settings and ⌘Q for Quit.
         let settings = NSMenuItem(
             title: L("Settings"),
             action: #selector(showSettings),
-            keyEquivalent: ""
+            keyEquivalent: ","
         )
         settings.target = self
         menu.addItem(settings)
@@ -77,7 +81,7 @@ final class MainMenuController: NSObject, NSMenuDelegate {
         let quit = NSMenuItem(
             title: L("Quit FrameRec"),
             action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: ""
+            keyEquivalent: "q"
         )
         quit.target = NSApp
         menu.addItem(quit)
@@ -206,8 +210,17 @@ final class MainMenuController: NSObject, NSMenuDelegate {
 
     private func hideShortcutItems(in menu: NSMenu) {
         guard menu === editMenu else { return }
-        for item in menu.items where !item.keyEquivalent.isEmpty {
-            item.isHidden = true
+        for item in menu.items {
+            // macOS injects Dictation and Emoji with a key equivalent that may
+            // not be exposed through `keyEquivalent` (AX still reports the
+            // microphone glyph). Match the selectors as well so the Edit menu
+            // never advertises a shortcut FrameRec did not define.
+            let systemInjected = item.action == Selector(("startDictation:"))
+                || item.action == Selector(("stopDictation:"))
+                || item.action == Selector(("orderFrontCharacterPalette:"))
+            if !item.keyEquivalent.isEmpty || systemInjected {
+                item.isHidden = true
+            }
         }
     }
 

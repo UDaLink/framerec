@@ -84,24 +84,19 @@ public struct VideoSettings: Hashable, Sendable, Codable {
     /// Keyframe interval in seconds. Two seconds keeps seeking usable while
     /// avoiding the file-size penalty of dense keyframes.
     public var keyFrameIntervalSeconds: Double
-    /// When false the system pointer is excluded from the pixels and recorded
-    /// as a data track instead (the default, see `CursorSettings`).
-    public var burnsCursorIntoPixels: Bool
 
     public init(
         codec: VideoCodec = .h264,
         frameRate: FrameRate = .fps60,
         bitratePreset: BitratePreset = .standard,
         resolutionPolicy: ResolutionPolicy = .native,
-        keyFrameIntervalSeconds: Double = 2,
-        burnsCursorIntoPixels: Bool = false
+        keyFrameIntervalSeconds: Double = 2
     ) {
         self.codec = codec
         self.frameRate = frameRate
         self.bitratePreset = bitratePreset
         self.resolutionPolicy = resolutionPolicy
         self.keyFrameIntervalSeconds = keyFrameIntervalSeconds
-        self.burnsCursorIntoPixels = burnsCursorIntoPixels
     }
 
     public static let `default` = VideoSettings()
@@ -166,36 +161,70 @@ public enum AudioTrackKind: String, Sendable, Codable, CaseIterable {
 
 // MARK: - Cursor
 
-public enum ClickButton: String, Sendable, Codable {
-    case left
-    case right
-    case other
+/// How the pointer is treated.
+///
+/// `.native` is the default and has no post-processing: ScreenCaptureKit draws
+/// the system pointer into the captured pixels. `.enhanced` keeps that native
+/// pointer and adds a GPU-rendered click ring that exists only in the video.
+public enum CursorMode: String, Sendable, Codable, CaseIterable, Identifiable {
+    case native
+    case enhanced
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .native: return "Native pointer"
+        case .enhanced: return "Click highlights"
+        }
+    }
 }
 
 public struct CursorSettings: Hashable, Sendable, Codable {
-    /// Record pointer position and clicks as a sidecar track.
-    public var recordsCursorTrack: Bool
-    public var highlightsClicks: Bool
-    /// Multiplier applied to the rendered pointer, 1.0 is life size.
-    public var cursorScale: Double
+    public var mode: CursorMode
     public var clickHighlightRadius: Double
     public var clickHighlightDuration: FrameTimestamp
 
     public init(
-        recordsCursorTrack: Bool = true,
-        highlightsClicks: Bool = true,
-        cursorScale: Double = 1.15,
+        mode: CursorMode = .native,
         clickHighlightRadius: Double = 34,
         clickHighlightDuration: FrameTimestamp = FrameTimestamp(milliseconds: 520)
     ) {
-        self.recordsCursorTrack = recordsCursorTrack
-        self.highlightsClicks = highlightsClicks
-        self.cursorScale = cursorScale
+        self.mode = mode
         self.clickHighlightRadius = clickHighlightRadius
         self.clickHighlightDuration = clickHighlightDuration
     }
 
     public static let `default` = CursorSettings()
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case clickHighlightRadius
+        case clickHighlightDuration
+        // Read-only compatibility with 0.2.x settings. They are deliberately
+        // not encoded again.
+        case highlightsClicks
+        case recordsCursorTrack
+        case cursorScale
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // 0.2.x stored "should clicks be highlighted?" and a data-track flag.
+        // The new default is the native pointer; older files migrate to native
+        // so an update never silently turns on a video effect.
+        self.mode = try container.decodeIfPresent(CursorMode.self, forKey: .mode) ?? .native
+        self.clickHighlightRadius = try container.decodeIfPresent(Double.self, forKey: .clickHighlightRadius) ?? 34
+        self.clickHighlightDuration = try container.decodeIfPresent(FrameTimestamp.self, forKey: .clickHighlightDuration)
+            ?? FrameTimestamp(milliseconds: 520)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(clickHighlightRadius, forKey: .clickHighlightRadius)
+        try container.encode(clickHighlightDuration, forKey: .clickHighlightDuration)
+    }
 }
 
 // MARK: - Output
@@ -205,21 +234,13 @@ public struct OutputSettings: Hashable, Sendable, Codable {
     public var directory: URL?
     /// nil means a timestamp-based name.
     public var fileStem: String?
-    /// After stopping, compose the cursor track into a share-ready file.
-    public var autoComposesCursorTrack: Bool
-    /// Keep the cursor-free original next to the composed result.
-    public var keepsRawCopy: Bool
 
     public init(
         directory: URL? = nil,
-        fileStem: String? = nil,
-        autoComposesCursorTrack: Bool = true,
-        keepsRawCopy: Bool = true
+        fileStem: String? = nil
     ) {
         self.directory = directory
         self.fileStem = fileStem
-        self.autoComposesCursorTrack = autoComposesCursorTrack
-        self.keepsRawCopy = keepsRawCopy
     }
 
     public static let `default` = OutputSettings()

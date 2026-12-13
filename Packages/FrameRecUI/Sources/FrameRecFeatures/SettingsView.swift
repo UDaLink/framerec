@@ -180,14 +180,6 @@ private struct VideoSettingsView: View {
                     }
                 }
 
-                SettingsSection("Pointer") {
-                    SettingRow(
-                        "Burn the pointer into the pixels",
-                        help: "Off by default: the pointer is recorded as data so it can be restyled, and so the video stays stable frame to frame."
-                    ) {
-                        Toggle("", isOn: $model.settings.video.burnsCursorIntoPixels).labelsHidden()
-                    }
-                }
             }
             .padding(Theme.Spacing.l)
         }
@@ -256,33 +248,61 @@ private struct CursorSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-                SettingsSection("Cursor track") {
-                    SettingRow("Record pointer as data", help: "Stores position and clicks as a sidecar file. Required for the composed output and for click highlights.") {
-                        Toggle("", isOn: $model.settings.cursor.recordsCursorTrack).labelsHidden()
+                SettingsSection(
+                    "Pointer",
+                    subtitle: "The pointer is written into the video while recording. Stopping the take is the last step; there is no cursor render afterwards."
+                ) {
+                    SettingRow("Mode") {
+                        Picker("", selection: $model.settings.cursor.mode) {
+                            Text("Native").tag(CursorMode.native)
+                            Text("Click highlights").tag(CursorMode.enhanced)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 230)
                     }
                     RowDivider()
-                    SettingRow("Highlight clicks") {
-                        Toggle("", isOn: $model.settings.cursor.highlightsClicks).labelsHidden()
-                    }
-                    RowDivider()
-                    SettingRow("Pointer size") {
-                        Slider(value: $model.settings.cursor.cursorScale, in: 0.8...2.0, step: 0.05)
+                    Text("Native uses the exact macOS pointer, including I-beam and resize cursors. Click highlights keeps that pointer and adds a ring only in the recorded video. Window recordings always use Native because a moving window makes screen-space rings unreliable.")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.tertiaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 6)
+                }
+
+                if model.settings.cursor.mode == .enhanced {
+                    SettingsSection("Click ring") {
+                        SettingRow("Size") {
+                            Slider(value: $model.settings.cursor.clickHighlightRadius, in: 18...80, step: 1)
+                                .frame(width: 180)
+                            Text("\(Int(model.settings.cursor.clickHighlightRadius.rounded())) pt")
+                                .font(Theme.Typography.mono)
+                                .foregroundStyle(Theme.secondaryText)
+                                .frame(width: 56, alignment: .trailing)
+                        }
+                        RowDivider()
+                        SettingRow("Duration") {
+                            Slider(
+                                value: Binding(
+                                    get: { model.settings.cursor.clickHighlightDuration.seconds },
+                                    set: { model.settings.cursor.clickHighlightDuration = FrameTimestamp(seconds: $0) }
+                                ),
+                                in: 0.2...1.5,
+                                step: 0.1
+                            )
                             .frame(width: 180)
-                        Text(String(format: "%.2f×", model.settings.cursor.cursorScale))
-                            .font(Theme.Typography.mono)
-                            .foregroundStyle(Theme.secondaryText)
-                            .frame(width: 46, alignment: .trailing)
+                            Text(String(format: "%.1f s", model.settings.cursor.clickHighlightDuration.seconds))
+                                .font(Theme.Typography.mono)
+                                .foregroundStyle(Theme.secondaryText)
+                                .frame(width: 56, alignment: .trailing)
+                        }
                     }
                 }
 
                 SettingsSection("Output") {
-                    SettingRow("Compose after recording", help: "Burns the cursor and click highlights into a share-ready file right after you stop. The raw capture is kept.") {
-                        Toggle("", isOn: $model.settings.output.autoComposesCursorTrack).labelsHidden()
-                    }
-                    RowDivider()
-                    SettingRow("Keep the raw capture", help: "Moves the cursor-free original into a raw/ subfolder once the composed file exists.") {
-                        Toggle("", isOn: $model.settings.output.keepsRawCopy).labelsHidden()
-                    }
+                    Text("One file, written in real time. FrameRec no longer keeps a cursor sidecar, a cursor-free raw copy, or a post-recording compose step.")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(Theme.Spacing.l)

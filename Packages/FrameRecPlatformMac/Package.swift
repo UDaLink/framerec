@@ -20,7 +20,10 @@ let package = Package(
     targets: [
         .target(
             name: "FrameRecCapture",
-            dependencies: [.product(name: "FrameRecCore", package: "FrameRecCore")],
+            dependencies: [
+                .product(name: "FrameRecCore", package: "FrameRecCore"),
+                "FrameRecRender"
+            ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(

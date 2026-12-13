@@ -35,7 +35,8 @@ Models with no behaviour beyond validation and formatting:
 - `CaptureSource` / `CaptureSourceDescription` / `CapturePreparation`
 - `RecordingConfiguration` (video, audio, cursor, camera, output) and presets
 - `RecordingManifest` (the on-disk sidecar), `RecordingArtifact`, `RecordingStats`
-- `CursorTrack` (JSONL codec), `RecordingStateMachine`, `FrameRecError`
+- `ClickHighlight`, `ClickRing`, `ClickHighlightPlanner`, `RecordingStateMachine`,
+  `FrameRecError`
 - `BitratePolicy`, `DiskBudget`, `FileNaming`, `AppPaths`
 
 Protocol seams live in `Contracts/Backends.swift`:
@@ -46,8 +47,6 @@ Protocol seams live in `Contracts/Backends.swift`:
 | `AudioFrameSource` | Microphone capture, already converted to 48 kHz |
 | `MediaSink` | Accept timed video and audio frames, own the file |
 | `FragmentReporting` | Report byte offsets at each fragment boundary |
-| `Compositor` | Burn a cursor track into a finished file |
-| `CursorTrackRecorder` | Sample the pointer off-screen |
 | `PermissionService` | TCC status and requests |
 | `DeviceCatalog` | Enumerate microphones and cameras |
 | `MonotonicClock` | Testable time |
@@ -65,7 +64,7 @@ Protocol seams live in `Contracts/Backends.swift`:
   folds paused intervals out of the timeline
 - `BitrateMeter` — exponentially smoothed bytes/second for the HUD
 - `RecordingCoordinator` — the lifecycle: prepare → countdown → arm → record →
-  pause/resume → stop → compose → cancel, plus a 2 s manifest flush
+  pause/resume → stop → cancel, plus a 2 s manifest flush and the live audio gates
 - `RecoveryScanner`, `RecordingLibrary` — startup recovery and the history list
 
 The coordinator is deliberately **not** an actor. Capture callbacks arrive on a
@@ -76,9 +75,12 @@ the only shared mutable state is already behind a lock.
 
 ### FrameRecPlatformMac — implementations
 
-- `ScreenCaptureBackend` — `SCStream`, BGRA-free 420v output, sRGB, `queueDepth = 5`,
-  `showsCursor = false` unless the user asks for burned-in pixels,
-  `excludesCurrentProcessAudio = true` so FrameRec never records its own feedback sounds
+- `ScreenCaptureBackend` — `SCStream`, BGRA-free 420v output with `showsCursor = true`,
+  sRGB, `queueDepth = 5`. Click-highlight mode switches the stream to BGRA and runs
+  one small Metal pass only on frames with an active ring. `capturesAudio = true`
+  keeps system audio warm so the menu can enable it mid-take; the engine gates what
+  is written. `excludesCurrentProcessAudio = true` so FrameRec never records its own
+  feedback sounds
 - `MicrophoneSource` — `AVAudioEngine` input node with `setVoiceProcessingEnabled(true)`
   for noise suppression, AGC and echo cancellation, then `AVAudioConverter` to 48 kHz.
   Voice processing forces mono and rolls off the top end, so it is a toggle, and the
@@ -87,11 +89,12 @@ the only shared mutable state is already behind a lock.
   HEVC, `AVVideoAllowFrameReorderingKey = false` (no B-frames), low-latency rate
   control, two AAC tracks, `CMSampleBufferCreateCopyWithNewTiming` for retiming
   without copying pixels
-- `CursorTracker` — 120 Hz polling of `CGEvent(source: nil)?.location` plus
-  `CGEventSource.buttonState`; no Accessibility permission required
-- `MetalSceneRenderer` / `MetalCursorCompositor` — two pipelines (textured quad,
-  ring), premultiplied alpha, `AVAssetReader` → Metal → `AVAssetWriter`, audio passed
-  through untouched
+- `ClickTracker` — 120 Hz polling of `CGEvent(source: nil)?.location` plus
+  `CGEventSource.buttonState`; no Accessibility permission required. It stores only
+  the last few seconds of clicks
+- `ClickHighlightRenderer` — one textured-quad pass for the captured frame plus one
+  premultiplied ring pass, writing into a pooled BGRA pixel buffer. The native path
+  never enters this code
 - `FrameRecCamera` — `CameraPreviewSession` (AVCaptureSession, 30 fps, 720p / 1080p /
   device maximum, disconnect and reconnect), `CameraWindowController` (a real
   always-on-top `NSPanel` with full-screen, circle and rectangle layouts, drag and
@@ -127,6 +130,15 @@ Audio follows the same path with one extra rule: audio that arrives before a res
 has settled is queued and released when the new video offset is known, so a pause can
 never desynchronise the tracks.
 
+System audio and microphone are two independent gates. Turning one off closes its gate
+inside the pipeline lock, clears that track's pending buffers and stops the microphone
+source synchronously; any render callback already in flight is counted as dropped and
+never reaches the writer. Turning it back on opens only that track, and the microphone
+source is started again. The manifest's `audioRoute` records both tracks, the frames
+written and dropped, and a timestamped event for every switch, so a finished file can
+be audited without guessing which samples were supposed to be there. Audio written
+before a switch stays in the file; the switch is a boundary, not a retroactive mute.
+
 ## Pause semantics
 
 `RecordingStateMachine` owns the clock. On pause it stores `recordedDuration` and
@@ -140,9 +152,6 @@ invisible to the player rather than a frozen frame.
 recording.json                  manifest, written atomically
 <stem>.partial.mp4              the file being written
 <stem>.mp4                      the same file, renamed on a clean stop
-<stem>.cursortrack.jsonl        one JSON object per sample
-<stem> (cursor).mp4             composed result
-raw/<stem>.mp4                  the cursor-free original, kept by default
 ```
 
 Fragmented MP4 is the crash-safety mechanism. A regular MP4 keeps its index
@@ -160,21 +169,32 @@ Recovery at launch:
 
 Empty sessions (created but never armed) are deleted, not presented as failures.
 
-## Cursor pipeline
+## Cursor and click highlights
 
-Recording: `CursorTracker` samples position and button state at 120 Hz on its own
-queue and appends `{t, x, y, buttons}` tuples to a JSONL file, flushing every second.
-Positions are absolute global screen points; the manifest's
-`preparation.recordedContentOrigin` maps them onto the recorded raster, which is why
-region and window captures composite correctly.
+There are two pointer modes, and neither writes a sidecar file.
 
-Composition: `MetalCursorCompositor` reads the raw file with `AVAssetReader`, draws
-each frame into a texture, draws the cursor (and an expanding ring on click) on top
-with premultiplied alpha, and writes through `AVAssetWriter` with audio passed
-through. It runs after Stop, at its own pace, while the user can start another take.
+**Native (default).** `SCStreamConfiguration.showsCursor = true`. ScreenCaptureKit
+draws the real macOS pointer — arrow, I-beam, resize cursor and all — into the frame
+before it reaches `AssetWriterSink`. The pointer is not a FrameRec sprite, so it
+cannot drift from the real one, and stopping the stream is the last step.
 
-Keeping the cursor out of the pixels is the decision that makes re-rendering, cursor
-size changes, and "export a version without the pointer" free instead of a re-record.
+**Click highlights.** The native pointer stays exactly as macOS draws it. A 120 Hz
+tracker polls `CGEvent(source: nil)?.location` and `CGEventSource.buttonState`; when
+a button goes down it records a `ClickHighlight` with the host-clock timestamp and
+display-local point. On each captured frame, `ClickHighlightPlanner` keeps only the
+clicks whose rings are still alive, maps the point through
+`(point - contentOrigin) * scale`, and returns a radius and opacity. If the list is
+empty, the original `CMSampleBuffer` is passed through untouched. If it is not,
+`ClickHighlightRenderer` copies the frame into a pooled BGRA buffer and draws the
+ring with Metal immediately.
+
+This mode is limited to display and region sources. A window source keeps the native
+pointer: the ring is in screen space, and a window that moves or resizes would make
+it drift away from the click. Window recordings therefore never opt into the renderer.
+
+The trade-off is deliberate: there is no cursor sidecar, no re-render with a
+different pointer size, and no "export without pointer" pass. In exchange, the file
+is final when Stop returns and a long take has no post-production tail.
 
 ## Camera
 
@@ -202,29 +222,28 @@ A few constraints follow from "the window is the recording":
   opaque panel dropped none.
 - A disconnected camera leaves a placeholder in the panel and keeps recording; the
   preview session retries every two seconds and reattaches without user action.
-- Background cursor composition checks a process-wide gate once per frame. When a
-  take becomes active, the export blocks between frames, so a new recording never
-  competes with the previous take's GPU or encoder.
+- With click highlights off, the capture path performs no cursor work at all; with
+  them on, only frames that contain a ring allocate a pooled buffer and run Metal.
 
 ## Performance techniques worth knowing
 
 - Zero-copy retiming (`CMSampleBufferCreateCopyWithNewTiming`) instead of pixel copies
 - No B-frames: encoding latency stays at one frame, which is what keeps first-frame
   and pause response under the interactive budget
-- `queueDepth = 5`: enough to absorb a compositor hiccup, small enough that a stalled
+- `queueDepth = 5`: enough to absorb a renderer hiccup, small enough that a stalled
   consumer cannot build a 300 MB backlog
 - File size cached for 500 ms: `AVAssetWriter` byte counts are expensive to query
 - HUD updates at 4 Hz and only touches three labels
 - HUD, countdown, region overlay and the camera control strip all set
   `sharingType = .none`, so they are excluded from the capture without a
   window-exclusion list
-- Background composition is serialised and gated: no two exports run at once, and a
-  live take pauses the export between frames
+- The click renderer allocates from a `CVPixelBufferPool`; if the pool is exhausted,
+  the original frame is sent to the encoder rather than dropping it
 
 ## Testing
 
 - `FrameRecCore` — state machine transitions (including every illegal transition),
-  bitrate policy, cursor track round-trip and binary search, geometry
+  bitrate policy, click-ring timing and coordinate mapping, geometry
 - `FrameRecEngine` — pause folding, frame pump monotonicity, session layout, manifest
   atomicity, recovery scanner, coordinator lifecycle with fake backends
 - `FrameRecMac` — app smoke tests (bundle identity, default configuration)
@@ -236,9 +255,10 @@ and never touches a screen.
 
 ## Extending to another platform
 
-Implement the nine protocols above, put them in `FrameRecPlatformWin`, and construct
+Implement the seven protocols above, put them in `FrameRecPlatformWin`, and construct
 `RecordingDependencies` with those factories. The engine, the manifest format, the
-recovery algorithm and the cursor track format are all platform-neutral by design.
-The only macOS-specific assumption left in Core is that a display identifier is a
-`UInt32` — which is also true on Windows, and if it stops being true, it lives in one
-struct.
+recovery algorithm and the click-highlight model are platform-neutral by design. A
+platform backend decides how to draw its native pointer and provides its own GPU
+pass for the optional ring. The only macOS-specific assumption left in Core is that a
+display identifier is a `UInt32` — which is also true on Windows, and if it stops
+being true, it lives in one struct.

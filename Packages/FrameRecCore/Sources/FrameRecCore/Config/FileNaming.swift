@@ -50,16 +50,8 @@ public enum FileNaming {
         "\(stem).partial.\(codec == .hevc ? "mp4" : "mp4")"
     }
 
-    public static func rawVideoName(stem: String) -> String {
+    public static func videoName(stem: String) -> String {
         "\(stem).mp4"
-    }
-
-    public static func composedVideoName(stem: String) -> String {
-        "\(stem) (cursor).mp4"
-    }
-
-    public static func cursorTrackName(stem: String) -> String {
-        "\(stem).\(CursorTrackCodec.fileExtension)"
     }
 
     public static func cameraName(stem: String) -> String {
@@ -69,6 +61,4 @@ public enum FileNaming {
     public static func gifName(stem: String) -> String {
         "\(stem).gif"
     }
-
-    public static let rawSubdirectory = "raw"
 }

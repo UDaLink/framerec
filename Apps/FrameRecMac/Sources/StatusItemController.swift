@@ -16,8 +16,8 @@ struct CameraMenuContext {
 /// Rebuilding the menu on every open keeps "which windows exist right now"
 /// honest without polling ScreenCaptureKit on a timer.
 ///
-/// There are deliberately no key equivalents anywhere in this menu: FrameRec
-/// does not respond to application shortcuts.
+/// There are deliberately no key equivalents in this menu. The app menu has
+/// only the two macOS conventions: ⌘, and ⌘Q.
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     private let environment = AppEnvironment.shared
@@ -28,6 +28,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var windows: [WindowDescriptor] = []
     private var isEnumerating = false
     private var camera = CameraMenuContext()
+    private weak var systemAudioItem: NSMenuItem?
+    private weak var microphoneAudioItem: NSMenuItem?
 
     /// Called before the menu is rebuilt, so the owner can refresh state that
     /// changes lazily (camera discovery is the reason this exists).
@@ -36,6 +38,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     var onRecordCamera: ((CameraLayoutMode) -> Void)?
     var onToggleCamera: (() -> Void)?
     var onCameraLayoutChange: ((CameraLayoutChange) -> Void)?
+    var onToggleSystemAudio: (() -> Void)?
+    var onToggleMicrophone: (() -> Void)?
     var onPause: (() -> Void)?
     var onResume: (() -> Void)?
     var onStop: (() -> Void)?
@@ -120,6 +124,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func rebuild() {
         menu.removeAllItems()
+        systemAudioItem = nil
+        microphoneAudioItem = nil
         let state = environment.state
 
         let header = NSMenuItem(title: headerTitle(for: state), action: nil, keyEquivalent: "")
@@ -138,6 +144,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             menu.addItem(cameraToggleItem(for: state))
             menu.addItem(cameraLayoutMenu())
+            addAudioItems()
         } else {
             // Recording is the product; camera layouts are secondary. Put the
             // primary recording actions first so the first click lands on them.
@@ -146,6 +153,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             menu.addItem(recordCameraMenu())
             menu.addItem(cameraLayoutMenu())
+            addAudioItems()
         }
 
         menu.addItem(.separator())
@@ -175,6 +183,38 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .failed(let error):
             return L("Failed:") + " " + error.shortDescription
         }
+    }
+
+    // MARK: - Audio menu
+
+    /// System audio and microphone live directly below the camera block, in the
+    /// same place whether or not a take is running. The titles are actions, so
+    /// the next click is always the one the user expects.
+    private func addAudioItems() {
+        let system = item("", #selector(toggleSystemAudio))
+        system.toolTip = L("Toggles system audio in the current recording, or the default for the next one.")
+        systemAudioItem = system
+        menu.addItem(system)
+
+        let microphone = item("", #selector(toggleMicrophone))
+        microphone.toolTip = L("Toggles the microphone in the current recording, or the default for the next one.")
+        microphoneAudioItem = microphone
+        menu.addItem(microphone)
+
+        refreshAudioItems()
+    }
+
+    /// Updates the two audio rows without rebuilding the menu. The checkmark is
+    /// the authoritative on/off signal; the title stays an action, so a click
+    /// never leaves the user guessing what the next click will do.
+    func refreshAudioItems() {
+        let systemEnabled = environment.isSystemAudioEnabled
+        systemAudioItem?.title = systemEnabled ? L("Close System Audio") : L("Open System Audio")
+        systemAudioItem?.state = systemEnabled ? .on : .off
+
+        let microphoneEnabled = environment.isMicrophoneEnabled
+        microphoneAudioItem?.title = microphoneEnabled ? L("Close Microphone") : L("Open Microphone")
+        microphoneAudioItem?.state = microphoneEnabled ? .on : .off
     }
 
     // MARK: - Camera menu
@@ -383,6 +423,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func showSettings() { onSettings?() }
     @objc private func quit() { onQuit?() }
     @objc private func toggleCamera() { onToggleCamera?() }
+    @objc private func toggleSystemAudio() { onToggleSystemAudio?() }
+    @objc private func toggleMicrophone() { onToggleMicrophone?() }
 
     @objc private func recordDisplay(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? NSNumber else { return }

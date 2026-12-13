@@ -67,9 +67,6 @@ public struct RecordingConfiguration: Hashable, Sendable, Codable {
             copy.audio.systemAudioGain = 1
             copy.audio.microphoneGain = 1
         }
-        if copy.video.burnsCursorIntoPixels {
-            copy.cursor.recordsCursorTrack = false
-        }
         return copy
     }
 }
@@ -97,22 +94,19 @@ public enum RecordingPreset: String, Sendable, Codable, CaseIterable, Identifiab
             configuration.video.codec = .h264
             configuration.video.frameRate = .fps30
             configuration.video.bitratePreset = .light
-            configuration.cursor.recordsCursorTrack = true
-            configuration.cursor.highlightsClicks = false
+            configuration.cursor.mode = .native
             configuration.audio.capturesMicrophone = false
         case .demo:
             configuration.video.codec = .h264
             configuration.video.frameRate = .fps60
             configuration.video.bitratePreset = .standard
-            configuration.cursor.recordsCursorTrack = true
-            configuration.cursor.highlightsClicks = true
+            configuration.cursor.mode = .enhanced
             configuration.audio.capturesMicrophone = true
         case .raw:
             configuration.video.codec = .hevc
             configuration.video.frameRate = .fps60
             configuration.video.bitratePreset = .high
-            configuration.cursor.recordsCursorTrack = true
-            configuration.output.autoComposesCursorTrack = false
+            configuration.cursor.mode = .native
             configuration.audio.capturesMicrophone = true
             configuration.audio.voiceProcessingEnabled = false
         }

@@ -5,6 +5,7 @@ import CoreVideo
 import CoreGraphics
 import AppKit
 import FrameRecCore
+import FrameRecRender
 
 /// Enumerates what can be captured, in platform-neutral terms.
 public enum ScreenContentCatalog {
@@ -104,12 +105,14 @@ public enum ScreenCaptureError: Error, LocalizedError {
 /// ScreenCaptureKit implementation of `CaptureBackend`.
 ///
 /// Choices that matter for performance:
-/// - **420v pixel format.** ScreenCaptureKit converts once into a bi-planar
+/// - **420v by default.** ScreenCaptureKit converts once into a bi-planar
 ///   buffer that VideoToolbox accepts directly, so the encoder never sees BGRA.
-/// - **queueDepth 5.** Deep enough to survive a compositor hiccup without a
-///   skipped frame, shallow enough that latency stays under ~80 ms.
-/// - **No cursor in pixels by default.** The pointer is recorded as data, which
-///   keeps the encoded frames stable and lets the compositor restyle it later.
+/// - **The system pointer is captured in the pixels.** There is no cursor
+///   sidecar and no post-production pass; stopping the stream is the last step.
+/// - **Enhanced click highlights use BGRA + one small Metal pass**, and only on
+///   frames where a ring is actually visible.
+/// - **queueDepth 5.** Deep enough to survive a hiccup without a skipped frame,
+///   shallow enough that latency stays under ~80 ms.
 public final class ScreenCaptureBackend: NSObject, CaptureBackend {
     private var stream: SCStream?
     private var filter: SCContentFilter?
@@ -124,6 +127,16 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
     private var lastPixelSize: PixelSize = .zero
     private var lastEmitTime: CMTime = .invalid
     private var emitInterval: Double = 1.0 / 60.0
+
+    // Enhanced click highlights. All nil/disabled for the native path.
+    private var clickTracker: ClickTracker?
+    private var clickRenderer: ClickHighlightRenderer?
+    private var clickPool: CVPixelBufferPool?
+    private var cursorSettings: CursorSettings = .default
+    private var contentOrigin: PixelPoint = .zero
+    private var contentScale: Double = 1
+    private var enhancedCursor = false
+    private var didWarnAboutUnavailableRenderer = false
 
     private let videoQueue = DispatchQueue(label: "app.framerec.capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "app.framerec.capture.audio", qos: .userInitiated)
@@ -232,20 +245,57 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
         let streamConfig = SCStreamConfiguration()
         streamConfig.width = max(2, pixelSize.width)
         streamConfig.height = max(2, pixelSize.height)
-        streamConfig.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        // A window recording cannot receive a reliable screen-space click
+        // overlay once the window moves, so it keeps the native pointer only.
+        let wantsEnhanced = configuration.cursor.mode == .enhanced
+            && configuration.source.kind != .window
+        var renderer: ClickHighlightRenderer?
+        if wantsEnhanced {
+            do {
+                renderer = try ClickHighlightRenderer()
+            } catch {
+                NSLog("[FrameRec] Click renderer unavailable: %@", error.localizedDescription)
+            }
+        }
+        self.enhancedCursor = renderer != nil
+        self.clickRenderer = renderer
+        self.cursorSettings = configuration.cursor
+        self.contentOrigin = contentOrigin
+        self.contentScale = scale
+
+        streamConfig.pixelFormat = enhancedCursor
+            ? kCVPixelFormatType_32BGRA
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         streamConfig.colorSpaceName = CGColorSpace.sRGB
-        streamConfig.minimumFrameInterval = CMTime(
-            value: 1,
-            timescale: CMTimeScale(max(1, effectiveFrameRate.numerator))
-        )
+        streamConfig.minimumFrameInterval = Self.frameInterval(for: effectiveFrameRate)
         streamConfig.queueDepth = 5
-        streamConfig.showsCursor = configuration.video.burnsCursorIntoPixels
-        streamConfig.capturesAudio = configuration.audio.capturesSystemAudio
+        // The pointer is part of the image. QuickTime and every native recorder
+        // do this for a reason: it is one compositor operation, not a second
+        // encode pass, and it is always in the right place.
+        streamConfig.showsCursor = true
+        // System audio is always delivered so the menu can turn it on halfway
+        // through a take without restarting the video stream. The engine gates
+        // the samples that are actually written.
+        streamConfig.capturesAudio = true
+        if #available(macOS 15.0, *) {
+            // FrameRec owns the microphone as a separate, explicitly gated
+            // track. Never let ScreenCaptureKit silently fold it into system
+            // audio, where the microphone switch could not control it.
+            streamConfig.captureMicrophone = false
+        }
         streamConfig.sampleRate = configuration.audio.sampleRate
         streamConfig.channelCount = 2
         streamConfig.excludesCurrentProcessAudio = true
         streamConfig.scalesToFit = false
         streamConfig.preservesAspectRatio = true
+
+        if enhancedCursor {
+            self.clickTracker = ClickTracker()
+            self.clickPool = Self.makePixelBufferPool(width: pixelSize.width, height: pixelSize.height)
+        } else {
+            self.clickTracker = nil
+            self.clickPool = nil
+        }
 
         if case .region(let selection) = configuration.source {
             streamConfig.sourceRect = CGRect(
@@ -267,6 +317,28 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
             frameRateWasClamped: frameRateWasClamped,
             recordedContentOrigin: contentOrigin
         )
+    }
+
+    private static func frameInterval(for rate: FrameRate) -> CMTime {
+        // 29.97 is 30000/1001, not 30000 fps. Put the denominator in the
+        // value and the numerator in the timescale so broadcast rates survive.
+        CMTime(
+            value: CMTimeValue(max(1, rate.denominator)),
+            timescale: CMTimeScale(max(1, rate.numerator))
+        )
+    }
+
+    private static func makePixelBufferPool(width: Int, height: Int) -> CVPixelBufferPool? {
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        var pool: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+        return pool
     }
 
     // MARK: - Start / stop
@@ -299,6 +371,9 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
             }
         }
         isRunning = true
+        if enhancedCursor {
+            clickTracker?.start()
+        }
         startCadenceTimer()
     }
 
@@ -343,24 +418,85 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
     ) {
         sequence &+= 1
         lastEmitTime = pts
+        let output = processedSample(sample, at: pts, size: size)
         handler(
             VideoFrame(
                 timing: FrameTimestamp(seconds: CMTimeGetSeconds(pts)),
                 size: size,
                 sequence: sequence,
-                buffer: OpaqueSampleBuffer(sample),
+                buffer: OpaqueSampleBuffer(output),
                 isDuplicate: duplicate
             )
         )
     }
 
+    /// Applies the optional click ring in the capture path, before the frame
+    /// enters the encoder. With no active ring this returns the original sample
+    /// buffer untouched — no copy, no colour conversion, no GPU work.
+    private func processedSample(_ sample: CMSampleBuffer, at pts: CMTime, size: PixelSize) -> CMSampleBuffer {
+        guard enhancedCursor,
+              let tracker = clickTracker,
+              let renderer = clickRenderer,
+              let pool = clickPool,
+              let format = CMSampleBufferGetFormatDescription(sample),
+              let imageBuffer = CMSampleBufferGetImageBuffer(sample) else {
+            return sample
+        }
+
+        let clicks = tracker.snapshot()
+        guard !clicks.isEmpty else { return sample }
+        let timestamp = FrameTimestamp(seconds: CMTimeGetSeconds(pts))
+        let rings = ClickHighlightPlanner.rings(
+            at: timestamp,
+            clicks: clicks,
+            origin: contentOrigin,
+            scaleFactor: contentScale,
+            settings: cursorSettings,
+            outputSize: size
+        )
+        guard !rings.isEmpty else { return sample }
+
+        var output: CVPixelBuffer?
+        let threshold: [String: Any] = [
+            kCVPixelBufferPoolAllocationThresholdKey as String: 6
+        ]
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+            kCFAllocatorDefault, pool, threshold as CFDictionary, &output
+        )
+        guard status == kCVReturnSuccess, let output else { return sample }
+
+        guard renderer.render(base: imageBuffer, into: output, rings: rings) else {
+            if !didWarnAboutUnavailableRenderer {
+                didWarnAboutUnavailableRenderer = true
+                NSLog("[FrameRec] Click overlay render failed; continuing with native pointer only")
+            }
+            return sample
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMSampleBufferGetDuration(sample),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid
+        )
+        if !timing.duration.isValid || timing.duration <= .zero {
+            timing.duration = CMTime(value: 1, timescale: CMTimeScale(max(1, 60)))
+        }
+        var rendered: CMSampleBuffer?
+        let result = CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: output,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &rendered
+        )
+        guard result == noErr, let rendered else { return sample }
+        return rendered
+    }
+
     public func update(frameRate: FrameRate) {
         guard let stream, let current = streamConfiguration else { return }
         // SCStreamConfiguration is a reference type, so this mutates the stored copy.
-        current.minimumFrameInterval = CMTime(
-            value: 1,
-            timescale: CMTimeScale(max(1, frameRate.numerator))
-        )
+        current.minimumFrameInterval = Self.frameInterval(for: frameRate)
         streamConfiguration = current
         stream.updateConfiguration(current) { _ in }
     }
@@ -373,6 +509,7 @@ public final class ScreenCaptureBackend: NSObject, CaptureBackend {
         isRunning = false
         cadenceTimer?.cancel()
         cadenceTimer = nil
+        clickTracker?.stop()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             stream.stopCapture { _ in
                 continuation.resume()

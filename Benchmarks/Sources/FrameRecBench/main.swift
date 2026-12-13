@@ -6,7 +6,7 @@ import FrameRecEngine
 /// Two kinds of measurement live here.
 ///
 /// `FrameRecBench` with no arguments runs the micro-benchmarks that need no screen:
-/// frame-pump throughput, cursor-track codec, manifest IO, bitrate policy. They are
+/// frame-pump throughput, click-ring planning, manifest IO, bitrate policy. They are
 /// deterministic enough to gate a release on.
 ///
 /// `FrameRecBench --live <pid> [seconds]` samples a running FrameRec, which is how
@@ -86,37 +86,37 @@ func runMicroBenchmarks() {
     }
     report("frame pump ingest", iterations: frames, elapsed: pumpTime)
 
-    // Cursor track codec: 200k samples, roughly 28 minutes at 120 Hz.
-    var samples: [CursorSample] = []
-    samples.reserveCapacity(200_000)
-    for index in 0..<200_000 {
-        let sample = CursorSample(
-            t: Int64(index) * 8,
-            x: Double(index % 1920),
-            y: Double(index % 1080)
+    // Click-ring planning: eight live clicks, the worst realistic case for the
+    // optional highlight path. The native path never calls this planner.
+    let clickSettings = CursorSettings(
+        mode: .enhanced,
+        clickHighlightRadius: 30,
+        clickHighlightDuration: FrameTimestamp(milliseconds: 500)
+    )
+    let clicks = (0..<8).map { index in
+        ClickHighlight(
+            timestamp: FrameTimestamp(milliseconds: Int64(index) * 10),
+            position: PixelPoint(x: Double(index * 200), y: Double(index * 120)),
+            button: .left
         )
-        samples.append(sample)
     }
-    let encoded = CursorTrackCodec.encode(samples)
-    report("cursor track encode (200k)", iterations: 1, elapsed: nanoseconds {
-        _ = CursorTrackCodec.encode(samples)
-    })
-    report("cursor track decode (200k)", iterations: 1, elapsed: nanoseconds {
-        _ = CursorTrackCodec.decode(encoded)
-    })
-    var indexTotal = 0
-    var stamps: [FrameTimestamp] = []
-    stamps.reserveCapacity(100_000)
-    for step in 0..<100_000 {
-        stamps.append(FrameTimestamp(milliseconds: Int64(step) * 13 % 1_600_000))
-    }
-    let lookupTime = nanoseconds {
-        for stamp in stamps {
-            indexTotal &+= CursorTrackCodec.index(of: stamp, in: samples) ?? 0
+    let ringIterations = 100_000
+    let ringTime = nanoseconds {
+        var count = 0
+        for step in 0..<ringIterations {
+            let timestamp = FrameTimestamp(milliseconds: Int64(step % 600))
+            count &+= ClickHighlightPlanner.rings(
+                at: timestamp,
+                clicks: clicks,
+                origin: .zero,
+                scaleFactor: 2,
+                settings: clickSettings,
+                outputSize: PixelSize(width: 3840, height: 2160)
+            ).count
         }
+        _ = count
     }
-    _ = indexTotal
-    report("cursor binary search", iterations: 100_000, elapsed: lookupTime)
+    report("click ring planning (8 clicks)", iterations: ringIterations, elapsed: ringTime)
 
     // Manifest IO.
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("framerec-bench-\(UUID().uuidString)")
